@@ -15,12 +15,13 @@ import { useAuth } from '../context/AuthContext';
 import {
   clearDraftAttempt,
   createFreshAttempt,
+  fetchCermatTestDetail,
   getActiveDraftAttempt,
   loadCermatFormulas,
-  loadCermatTestById,
   saveDraftAttempt,
   submitCermatAttempt,
 } from '../services/cermatTestService';
+import UnifiedPaywallModal from '../components/common/UnifiedPaywallModal';
 import { evaluateCermatQuestion, isQuestionAnswered } from '../utils/cermatEvaluator';
 import { CermatQuestionRenderer } from '../components/cermat/CermatQuestionRenderer';
 import { CermatContentRenderer } from '../components/cermat/CermatContentRenderer';
@@ -38,6 +39,8 @@ import type {
   CermatQuestionEvaluation,
   CermatSelfAssessment,
   CermatTest,
+  CermatTestAccessMeta,
+  CermatTestAccessStatus,
   CermatTestMode,
   CermatUserAnswer,
   CermatUserAttempt,
@@ -58,12 +61,25 @@ export default function CermatTestRunner() {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { user, loading: authLoading } = useAuth();
+  const {
+    user,
+    loading: authLoading,
+    isPremium,
+    isCourseUser,
+    isTeacher,
+    openAuthModal,
+  } = useAuth();
 
-  const mode: CermatTestMode = searchParams.get('mode') === 'training' ? 'training' : 'exam';
+  const mode: CermatTestMode = searchParams.get('mode') === 'exam' ? 'exam' : 'training';
   const isFreshRequested = searchParams.get('fresh') === '1';
+  const shareToken = searchParams.get('token')?.trim() || '';
 
   const [test, setTest] = useState<CermatTest | null>(null);
+  const [loadStatus, setLoadStatus] = useState<CermatTestAccessStatus>('ok');
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [accessMeta, setAccessMeta] = useState<CermatTestAccessMeta | null>(null);
+  const [isPaywallOpen, setIsPaywallOpen] = useState<boolean>(false);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const [testLoading, setTestLoading] = useState<boolean>(Boolean(testId));
   const [formulaSections, setFormulaSections] = useState<CermatFormulaSection[] | undefined>(
     undefined
@@ -132,10 +148,13 @@ export default function CermatTestRunner() {
     };
   }, [test, testLoading, authLoading, location.pathname, location.search]);
 
-  // Load test asynchronously from live backend (falls back gracefully inside service)
+  // Load test asynchronously from live backend (enforces Premium / link-only token)
   useEffect(() => {
     if (!testId) {
       setTest(null);
+      setLoadStatus('not_found');
+      setAccessError(null);
+      setAccessMeta(null);
       setTestLoading(false);
       return;
     }
@@ -144,15 +163,21 @@ export default function CermatTestRunner() {
     let cancelled = false;
     setTestLoading(true);
 
-    loadCermatTestById(testId, user?.uid)
-      .then((found) => {
+    fetchCermatTestDetail(testId, { uid: user?.uid, shareToken })
+      .then((res) => {
         if (!cancelled) {
-          setTest(found);
+          setTest(res.test);
+          setLoadStatus(res.status);
+          setAccessError(res.error ?? null);
+          setAccessMeta(res.testMeta ?? null);
         }
       })
       .catch(() => {
         if (!cancelled) {
           setTest(null);
+          setLoadStatus('error');
+          setAccessError('Nepodařilo se načíst zadání testu.');
+          setAccessMeta(null);
         }
       })
       .finally(() => {
@@ -164,7 +189,7 @@ export default function CermatTestRunner() {
     return () => {
       cancelled = true;
     };
-  }, [testId, authLoading, user?.uid]);
+  }, [testId, authLoading, user?.uid, isPremium, isCourseUser, isTeacher, shareToken, reloadTick]);
 
   // Load live Math formulas when running a math test
   useEffect(() => {
@@ -200,7 +225,7 @@ export default function CermatTestRunner() {
 
     let activeAttempt: CermatUserAttempt;
     if (isFreshRequested) {
-      clearDraftAttempt(test.id, uid);
+      clearDraftAttempt(test.id, uid, mode);
       activeAttempt = createFreshAttempt(test, mode, uid);
       void saveDraftAttempt(activeAttempt, uid);
       const nextParams = new URLSearchParams(searchParams);
@@ -208,7 +233,7 @@ export default function CermatTestRunner() {
       nextParams.set('mode', mode);
       setSearchParams(nextParams, { replace: true });
     } else {
-      const existing = getActiveDraftAttempt(test.id, uid);
+      const existing = getActiveDraftAttempt(test.id, uid, mode);
       if (existing && existing.status === 'in_progress' && existing.mode === mode) {
         activeAttempt = existing;
       } else {
@@ -266,7 +291,8 @@ export default function CermatTestRunner() {
         } else {
           toast.success('Test byl úspěšně odevzdán a vyhodnocen.');
         }
-        navigate(`/testy/${test.id}/vysledek?attemptId=${encodeURIComponent(submitted.id)}`, {
+        const tokenPart = shareToken ? `&token=${encodeURIComponent(shareToken)}` : '';
+        navigate(`/testy/${test.id}/vysledek?attemptId=${encodeURIComponent(submitted.id)}${tokenPart}`, {
           replace: true,
         });
       } catch (err) {
@@ -276,7 +302,7 @@ export default function CermatTestRunner() {
         setIsSubmitting(false);
       }
     },
-    [test, isSubmitting, user?.uid, navigate]
+    [test, isSubmitting, user?.uid, shareToken, navigate]
   );
 
   // 1-second timer tick (countdown in exam mode, elapsed in both modes)
@@ -560,7 +586,120 @@ export default function CermatTestRunner() {
     );
   }
 
-  // Friendly 404 when testId is invalid
+  // Premium paywall gate when opening a locked catalog test directly via URL
+  if (!test && loadStatus === 'locked') {
+    return (
+      <div className="max-w-xl mx-auto py-16 px-4 text-center space-y-5">
+        <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200/80 flex items-center justify-center mx-auto text-amber-600">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="w-8 h-8"
+          >
+            <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+        </div>
+        <h1 className="text-3xl sm:text-4xl font-playful text-gray-700 tracking-tight leading-tight">
+          Test je součástí ProEducator Premium
+        </h1>
+        {accessMeta?.title && (
+          <p className="text-sm font-extrabold text-[#2B44B8] bg-[#EEF2FF] inline-block px-3.5 py-1.5 rounded-full">
+            {accessMeta.title}
+          </p>
+        )}
+        <p className="text-sm sm:text-base text-gray-600 font-medium">
+          {accessError ||
+            'Přijímačkové testy CERMAT v režimu zkoušky i tréninku jsou dostupné předplatitelům ProEducator Premium.'}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => setIsPaywallOpen(true)}
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F5C400] hover:bg-[#e7b900] text-[#1E1B18] border-b-4 border-[#C29B00] font-black text-sm shadow-xs transition-all cursor-pointer"
+          >
+            <span>Odemknout Premium</span>
+          </button>
+          <Link
+            to="/testy"
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 font-extrabold text-sm shadow-2xs transition-all"
+          >
+            <span aria-hidden="true">←</span>
+            <span>Zpět na přehled testů</span>
+          </Link>
+        </div>
+        <UnifiedPaywallModal
+          isOpen={isPaywallOpen}
+          onClose={() => setIsPaywallOpen(false)}
+          type="premium"
+          title="Odemkni přijímačkové testy CERMAT"
+          description="Získej plný přístup ke všem přijímačkovým testům v režimu zkoušky i tréninku, podrobným řešením a studijním materiálům."
+          onSuccess={() => {
+            setIsPaywallOpen(false);
+            setReloadTick((t) => t + 1);
+          }}
+        />
+      </div>
+    );
+  }
+
+  // Sign-in prompt when opening a valid link-only test while unauthenticated
+  if (!test && loadStatus === 'auth_required') {
+    return (
+      <div className="max-w-xl mx-auto py-16 px-4 text-center space-y-5">
+        <div className="w-16 h-16 rounded-2xl bg-[#EEF2FF] border border-[#C7D2FE] flex items-center justify-center mx-auto text-[#2B44B8]">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="w-8 h-8"
+          >
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+          </svg>
+        </div>
+        <h1 className="text-3xl sm:text-4xl font-playful text-gray-700 tracking-tight leading-tight">
+          Pro otevření testu se přihlas
+        </h1>
+        {accessMeta?.title && (
+          <p className="text-sm font-extrabold text-[#2B44B8] bg-[#EEF2FF] inline-block px-3.5 py-1.5 rounded-full">
+            {accessMeta.title}
+          </p>
+        )}
+        <p className="text-sm sm:text-base text-gray-600 font-medium">
+          {accessError ||
+            'Tento sdílený test je dostupný pro všechny přihlášené uživatele zdarma (bez nutnosti Premium). Přihlas se nebo si vytvoř účet a test se ihned otevře.'}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => openAuthModal()}
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F5C400] hover:bg-[#e7b900] text-[#1E1B18] border-b-4 border-[#C29B00] font-black text-sm shadow-xs transition-all cursor-pointer"
+          >
+            <span>Přihlásit se / Registrovat</span>
+          </button>
+          <Link
+            to="/testy"
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 font-extrabold text-sm shadow-2xs transition-all"
+          >
+            <span aria-hidden="true">←</span>
+            <span>Zpět na přehled testů</span>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  // Friendly 404 when testId is invalid or link token is missing/wrong
   if (!test) {
     return (
       <div className="max-w-xl mx-auto py-16 px-4 text-center space-y-5">
@@ -571,7 +710,7 @@ export default function CermatTestRunner() {
           Test nebyl nalezen
         </h1>
         <p className="text-sm sm:text-base text-gray-600 font-medium">
-          Požadovaný přijímačkový test neexistuje nebo byl přesunut. Vyber si prosím jiný test z přehledu.
+          Požadovaný přijímačkový test neexistuje, byl přesunut nebo vyžaduje platný sdílený odkaz.
         </p>
         <Link
           to="/testy"

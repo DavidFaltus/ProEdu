@@ -989,8 +989,8 @@ service cloud.firestore {
       return data.keys().hasOnly([
           'id', 'slug', 'title', 'subject', 'year', 'termLabel',
           'officialQuestionCount', 'maxPoints', 'timeLimitMinutes',
-          'description', 'isPublic', 'isHidden', 'parentContexts',
-          'questions', 'createdBy', 'createdAt', 'updatedAt'
+          'description', 'isPublic', 'isHidden', 'isLinkOnly', 'shareToken',
+          'parentContexts', 'questions', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isNonEmptyString(data.get('id', ''), 120) &&
         isNonEmptyString(data.get('slug', ''), 120) &&
@@ -1007,6 +1007,8 @@ service cloud.firestore {
         isOptionalString(data, 'description', 5000) &&
         ('isPublic' in data && data.isPublic is bool) &&
         isOptionalBool(data, 'isHidden') &&
+        isOptionalBool(data, 'isLinkOnly') &&
+        isOptionalString(data, 'shareToken', 128) &&
         ('parentContexts' in data && data.parentContexts is list && data.parentContexts.size() <= 50) &&
         ('questions' in data && data.questions is list && data.questions.size() <= 100) &&
         isOptionalString(data, 'createdBy', 128) &&
@@ -1428,8 +1430,10 @@ service cloud.firestore {
     }
 
     match /cermatTests/{testId} {
-      allow read: if isTeacher() ||
-        (isAuthenticated() && resource.data.isPublic == true && isNotHidden(resource.data));
+      // Přímé čtení z Firestore pouze pro učitele – žáci a nepřihlášení uživatelé
+      // čtou testy výhradně přes serverové API (/api/cermat-tests*), které vynucuje
+      // Premium oprávnění a ověření tajného tokenu u link-only testů.
+      allow read: if isTeacher();
       allow create: if isTeacher() && isValidCermatTestWrite(request.resource.data);
       allow update: if isTeacher() &&
         hasNoImmutableChanges(['createdAt', 'createdBy']) &&

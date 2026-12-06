@@ -377,9 +377,19 @@ describe('CERMAT Express API endpoints (public filtering, auth, CRUD, seed, form
   let baseUrl = '';
   let server: ReturnType<express.Express['listen']>;
 
-  const authTokens: Record<string, { uid: string; role: string; email: string }> = {
+  const authTokens: Record<
+    string,
+    { uid: string; role: string; email: string; enrolledCourseIds?: string[] }
+  > = {
     'teacher-token': { uid: 'teacher_uid_1', role: 'teacher', email: 'ucitel@ucitel.cz' },
     'student-token': { uid: 'student_uid_1', role: 'free', email: 'student@student.cz' },
+    'premium-token': { uid: 'premium_uid_1', role: 'premium', email: 'premium@student.cz' },
+    'course-token': {
+      uid: 'course_uid_1',
+      role: 'free',
+      email: 'kurz@student.cz',
+      enrolledCourseIds: ['course-combo'],
+    },
   };
 
   before(async () => {
@@ -528,16 +538,49 @@ describe('CERMAT Express API endpoints (public filtering, auth, CRUD, seed, form
     });
     assert.equal(dupRes.status, 409);
 
-    // Public GET /api/cermat-tests returns ONLY public non-hidden test
+    // Public GET /api/cermat-tests returns ONLY public non-hidden test;
+    // for guest/free users, tests are marked locked and questions/parentContexts are stripped
     const guestListRes = await fetch(`${baseUrl}/api/cermat-tests`);
     assert.equal(guestListRes.status, 200);
-    const guestList = (await guestListRes.json()) as { tests: CermatTest[]; seeded: boolean; source: string };
+    const guestList = (await guestListRes.json()) as {
+      tests: CermatTest[];
+      seeded: boolean;
+      source: string;
+      locked: boolean;
+    };
     assert.equal(guestList.seeded, true);
     assert.equal(guestList.source, 'firestore');
+    assert.equal(guestList.locked, true);
     assert.deepEqual(
       guestList.tests.map((t) => t.id),
       ['ma-2026-pub']
     );
+    assert.equal(guestList.tests[0].locked, true);
+    assert.deepEqual(guestList.tests[0].questions, []);
+    assert.deepEqual(guestList.tests[0].parentContexts, []);
+    assert.equal(guestList.tests[0].questionCount, publicTest.questions.length);
+
+    // Free student also gets locked catalog preview
+    const freeListRes = await fetch(`${baseUrl}/api/cermat-tests`, {
+      headers: { Authorization: 'Bearer student-token' },
+    });
+    assert.equal(freeListRes.status, 200);
+    const freeList = (await freeListRes.json()) as { tests: CermatTest[]; locked: boolean };
+    assert.equal(freeList.locked, true);
+    assert.equal(freeList.tests[0].locked, true);
+    assert.deepEqual(freeList.tests[0].questions, []);
+
+    // Premium user and enrolled course student get unlocked catalog
+    for (const token of ['premium-token', 'course-token', 'teacher-token']) {
+      const paidListRes = await fetch(`${baseUrl}/api/cermat-tests`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(paidListRes.status, 200);
+      const paidList = (await paidListRes.json()) as { tests: CermatTest[]; locked: boolean };
+      assert.equal(paidList.locked, false);
+      assert.equal(paidList.tests[0].locked, false);
+      assert.equal(paidList.tests[0].questions.length, publicTest.questions.length);
+    }
 
     // Admin GET returns all 3 tests
     const adminListRes = await fetch(`${baseUrl}/api/admin/cermat-tests`, {
@@ -547,18 +590,45 @@ describe('CERMAT Express API endpoints (public filtering, auth, CRUD, seed, form
     const adminList = (await adminListRes.json()) as { tests: CermatTest[]; seeded: boolean };
     assert.equal(adminList.tests.length, 3);
 
-    // Public detail by slug works
-    const bySlugRes = await fetch(`${baseUrl}/api/cermat-tests/ma-2026-pub-slug`);
-    assert.equal(bySlugRes.status, 200);
-    const bySlug = (await bySlugRes.json()) as { test: CermatTest };
-    assert.equal(bySlug.test.id, 'ma-2026-pub');
+    // Public catalog test detail is gated by Premium: guest & free get 403 PREMIUM_REQUIRED
+    const guestDetailRes = await fetch(`${baseUrl}/api/cermat-tests/ma-2026-pub-slug`);
+    assert.equal(guestDetailRes.status, 403);
+    const guestDetailBody = (await guestDetailRes.json()) as { code?: string; locked?: boolean };
+    assert.equal(guestDetailBody.code, 'PREMIUM_REQUIRED');
+    assert.equal(guestDetailBody.locked, true);
 
-    // Hidden & draft tests return 404 to guest & student, but 200 to teacher
+    const freeDetailRes = await fetch(`${baseUrl}/api/cermat-tests/ma-2026-pub`, {
+      headers: { Authorization: 'Bearer student-token' },
+    });
+    assert.equal(freeDetailRes.status, 403);
+    const freeDetailBody = (await freeDetailRes.json()) as { code?: string };
+    assert.equal(freeDetailBody.code, 'PREMIUM_REQUIRED');
+
+    // Premium, course, and teacher users can open by slug or ID
+    for (const token of ['premium-token', 'course-token', 'teacher-token']) {
+      const bySlugRes = await fetch(`${baseUrl}/api/cermat-tests/ma-2026-pub-slug`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(bySlugRes.status, 200);
+      const bySlug = (await bySlugRes.json()) as { test: CermatTest };
+      assert.equal(bySlug.test.id, 'ma-2026-pub');
+      assert.equal(bySlug.test.questions.length, publicTest.questions.length);
+    }
+
+    // Hidden & draft tests return 404 to guest, free & premium, but 200 to teacher
     assert.equal((await fetch(`${baseUrl}/api/cermat-tests/ma-2026-hidden`)).status, 404);
     assert.equal(
       (
         await fetch(`${baseUrl}/api/cermat-tests/cj-2026-draft`, {
           headers: { Authorization: 'Bearer student-token' },
+        })
+      ).status,
+      404
+    );
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/cermat-tests/cj-2026-draft`, {
+          headers: { Authorization: 'Bearer premium-token' },
         })
       ).status,
       404
@@ -569,7 +639,13 @@ describe('CERMAT Express API endpoints (public filtering, auth, CRUD, seed, form
     assert.equal(teacherPreview.status, 200);
 
     // PUT preserves original createdAt/createdBy
-    const originalCreatedAt = (await (await fetch(`${baseUrl}/api/cermat-tests/ma-2026-pub`)).json() as { test: CermatTest }).test.createdAt;
+    const originalCreatedAt = (
+      (await (
+        await fetch(`${baseUrl}/api/cermat-tests/ma-2026-pub`, {
+          headers: { Authorization: 'Bearer teacher-token' },
+        })
+      ).json()) as { test: CermatTest }
+    ).test.createdAt;
     const updateRes = await fetch(`${baseUrl}/api/admin/cermat-tests/ma-2026-pub`, {
       method: 'PUT',
       headers: {
@@ -596,6 +672,167 @@ describe('CERMAT Express API endpoints (public filtering, auth, CRUD, seed, form
     };
     assert.equal(afterDel.seeded, true);
     assert.equal(afterDel.tests.length, 0);
+  });
+
+  test('link-only tests are hidden from catalog, require valid token + sign-in (no Premium needed), and support token rotation', async () => {
+    const linkOnlyPayload = buildAllSevenTypesTest({
+      id: 'ma-2026-link-only',
+      slug: 'ma-2026-link-only',
+      isPublic: true, // Server must force isPublic=false when isLinkOnly=true
+      isHidden: false,
+      isLinkOnly: true,
+    });
+
+    const createRes = await fetch(`${baseUrl}/api/admin/cermat-tests`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer teacher-token',
+      },
+      body: JSON.stringify(linkOnlyPayload),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as { test: CermatTest };
+    assert.equal(created.test.isLinkOnly, true);
+    assert.equal(created.test.isPublic, false);
+    assert.equal(created.test.isHidden, false);
+    assert.ok(created.test.shareToken && created.test.shareToken.length >= 16);
+    const token1 = created.test.shareToken!;
+
+    // Must NOT appear in /api/cermat-tests catalog (even for Premium or teacher on public catalog)
+    for (const headers of [
+      undefined,
+      { Authorization: 'Bearer student-token' },
+      { Authorization: 'Bearer premium-token' },
+    ]) {
+      const listRes = await fetch(`${baseUrl}/api/cermat-tests`, { headers });
+      assert.equal(listRes.status, 200);
+      const list = (await listRes.json()) as { tests: CermatTest[] };
+      assert.equal(list.tests.length, 0);
+    }
+
+    // Without token or with invalid token -> 404 (even for signed-in premium student)
+    assert.equal((await fetch(`${baseUrl}/api/cermat-tests/ma-2026-link-only`)).status, 404);
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/cermat-tests/ma-2026-link-only?token=wrong-token-12345678`, {
+          headers: { Authorization: 'Bearer premium-token' },
+        })
+      ).status,
+      404
+    );
+
+    // Valid token for unauthenticated guest -> 401 AUTH_REQUIRED (prompts sign-in)
+    const guestWithTokenRes = await fetch(
+      `${baseUrl}/api/cermat-tests/ma-2026-link-only?token=${encodeURIComponent(token1)}`
+    );
+    assert.equal(guestWithTokenRes.status, 401);
+    const guestWithTokenBody = (await guestWithTokenRes.json()) as {
+      code?: string;
+      requiresAuth?: boolean;
+      testMeta?: { id: string; title: string };
+    };
+    assert.equal(guestWithTokenBody.code, 'AUTH_REQUIRED');
+    assert.equal(guestWithTokenBody.requiresAuth, true);
+    assert.equal(guestWithTokenBody.testMeta?.id, 'ma-2026-link-only');
+
+    // Valid token for signed-in FREE student (without Premium!) -> 200 OK, shareToken stripped
+    const freeWithTokenRes = await fetch(
+      `${baseUrl}/api/cermat-tests/ma-2026-link-only?token=${encodeURIComponent(token1)}`,
+      { headers: { Authorization: 'Bearer student-token' } }
+    );
+    assert.equal(freeWithTokenRes.status, 200);
+    const freeWithTokenBody = (await freeWithTokenRes.json()) as { test: CermatTest };
+    assert.equal(freeWithTokenBody.test.id, 'ma-2026-link-only');
+    assert.equal(freeWithTokenBody.test.questions.length, linkOnlyPayload.questions.length);
+    assert.equal(freeWithTokenBody.test.shareToken, undefined);
+
+    // Teacher can preview link-only test even without token
+    const teacherRes = await fetch(`${baseUrl}/api/cermat-tests/ma-2026-link-only`, {
+      headers: { Authorization: 'Bearer teacher-token' },
+    });
+    assert.equal(teacherRes.status, 200);
+
+    // Updating title without regenerateShareToken preserves existing shareToken
+    const keepTokenRes = await fetch(`${baseUrl}/api/admin/cermat-tests/ma-2026-link-only`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer teacher-token',
+      },
+      body: JSON.stringify({
+        ...created.test,
+        title: 'Aktualizovaný tajný test',
+        shareToken: undefined,
+      }),
+    });
+    assert.equal(keepTokenRes.status, 200);
+    const kept = (await keepTokenRes.json()) as { test: CermatTest };
+    assert.equal(kept.test.shareToken, token1);
+
+    // Rotating shareToken invalidates old link and activates new link
+    const rotateRes = await fetch(`${baseUrl}/api/admin/cermat-tests/ma-2026-link-only`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer teacher-token',
+      },
+      body: JSON.stringify({
+        ...kept.test,
+        regenerateShareToken: true,
+      }),
+    });
+    assert.equal(rotateRes.status, 200);
+    const rotated = (await rotateRes.json()) as { test: CermatTest };
+    const token2 = rotated.test.shareToken!;
+    assert.ok(token2 && token2 !== token1);
+
+    // Old token now fails with 404, new token works with 200
+    assert.equal(
+      (
+        await fetch(
+          `${baseUrl}/api/cermat-tests/ma-2026-link-only?token=${encodeURIComponent(token1)}`,
+          { headers: { Authorization: 'Bearer student-token' } }
+        )
+      ).status,
+      404
+    );
+    assert.equal(
+      (
+        await fetch(
+          `${baseUrl}/api/cermat-tests/ma-2026-link-only?token=${encodeURIComponent(token2)}`,
+          { headers: { Authorization: 'Bearer student-token' } }
+        )
+      ).status,
+      200
+    );
+
+    // Switching off link-only clears shareToken and blocks access via old link
+    const hideRes = await fetch(`${baseUrl}/api/admin/cermat-tests/ma-2026-link-only`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer teacher-token',
+      },
+      body: JSON.stringify({
+        ...rotated.test,
+        isLinkOnly: false,
+        isHidden: true,
+        isPublic: false,
+      }),
+    });
+    assert.equal(hideRes.status, 200);
+    const hidden = (await hideRes.json()) as { test: CermatTest };
+    assert.equal(hidden.test.shareToken, undefined);
+    assert.equal(
+      (
+        await fetch(
+          `${baseUrl}/api/cermat-tests/ma-2026-link-only?token=${encodeURIComponent(token2)}`,
+          { headers: { Authorization: 'Bearer student-token' } }
+        )
+      ).status,
+      404
+    );
   });
 
   test('seed endpoint imports missing tests & formulas, skips existing, and supports overwrite', async () => {

@@ -10,14 +10,21 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import {
+  getDownloadURL,
+  ref as storageRef,
+  uploadBytes,
+} from 'firebase/storage';
 import { CERMAT_MATH_FORMULAS } from '../data/cermatFormulas';
 import { CERMAT_TESTS, getCermatTestById } from '../data/cermatTests';
-import { auth, db } from '../lib/firebase';
+import { auth, db, storage } from '../lib/firebase';
 import type {
   CermatFormulaSection,
   CermatQuestionEvaluation,
   CermatSelfAssessment,
   CermatTest,
+  CermatTestAccessMeta,
+  CermatTestLoadResult,
   CermatTestMode,
   CermatUserAttempt,
 } from '../types/cermat';
@@ -30,6 +37,11 @@ export interface CermatTestBestScore {
   attemptsCount: number;
   lastAttemptId: string;
   lastSubmittedAt: string;
+}
+
+export interface CermatTestDraftsByMode {
+  exam: CermatUserAttempt | null;
+  training: CermatUserAttempt | null;
 }
 
 const COLLECTION_ATTEMPTS = 'cermatTestAttempts';
@@ -71,8 +83,15 @@ function getStorage(): Storage | null {
   return null;
 }
 
-function getDraftKey(testId: string, uid?: string | null): string {
+function getLegacyDraftKey(testId: string, uid?: string | null): string {
   return `proedu_cermat_draft_${resolveUid(uid)}_${testId}`;
+}
+
+function getDraftKey(testId: string, uid?: string | null, mode?: CermatTestMode): string {
+  if (mode === 'exam' || mode === 'training') {
+    return `proedu_cermat_draft_${resolveUid(uid)}_${testId}_${mode}`;
+  }
+  return getLegacyDraftKey(testId, uid);
 }
 
 function getLatestKey(testId: string, uid?: string | null): string {
@@ -397,11 +416,8 @@ export function createFreshAttempt(
   };
 }
 
-export function getActiveDraftAttempt(
-  testId: string,
-  uid?: string | null
-): CermatUserAttempt | null {
-  const raw = readJsonStorage<unknown>(getDraftKey(testId, uid));
+function readDraftFromKey(key: string, testId: string): CermatUserAttempt | null {
+  const raw = readJsonStorage<unknown>(key);
   const normalized = normalizeAttemptRecord(raw);
   if (!normalized || normalized.testId !== testId || normalized.status !== 'in_progress') {
     return null;
@@ -409,8 +425,56 @@ export function getActiveDraftAttempt(
   return normalized;
 }
 
-export function clearDraftAttempt(testId: string, uid?: string | null): void {
-  removeStorageKey(getDraftKey(testId, uid));
+export function getActiveDraftAttempt(
+  testId: string,
+  uid?: string | null,
+  mode?: CermatTestMode
+): CermatUserAttempt | null {
+  if (mode === 'exam' || mode === 'training') {
+    const modeDraft = readDraftFromKey(getDraftKey(testId, uid, mode), testId);
+    if (modeDraft && modeDraft.mode === mode) {
+      return modeDraft;
+    }
+    const legacy = readDraftFromKey(getLegacyDraftKey(testId, uid), testId);
+    if (legacy && legacy.mode === mode) {
+      return legacy;
+    }
+    return null;
+  }
+
+  const trainingDraft = readDraftFromKey(getDraftKey(testId, uid, 'training'), testId);
+  const examDraft = readDraftFromKey(getDraftKey(testId, uid, 'exam'), testId);
+  const legacyDraft = readDraftFromKey(getLegacyDraftKey(testId, uid), testId);
+  return pickNewerAttempt(pickNewerAttempt(trainingDraft, examDraft), legacyDraft);
+}
+
+export function getActiveDraftsByMode(
+  testId: string,
+  uid?: string | null
+): CermatTestDraftsByMode {
+  return {
+    exam: getActiveDraftAttempt(testId, uid, 'exam'),
+    training: getActiveDraftAttempt(testId, uid, 'training'),
+  };
+}
+
+export function clearDraftAttempt(
+  testId: string,
+  uid?: string | null,
+  mode?: CermatTestMode
+): void {
+  if (mode === 'exam' || mode === 'training') {
+    removeStorageKey(getDraftKey(testId, uid, mode));
+    const legacyKey = getLegacyDraftKey(testId, uid);
+    const legacy = readDraftFromKey(legacyKey, testId);
+    if (legacy && legacy.mode === mode) {
+      removeStorageKey(legacyKey);
+    }
+    return;
+  }
+  removeStorageKey(getDraftKey(testId, uid, 'exam'));
+  removeStorageKey(getDraftKey(testId, uid, 'training'));
+  removeStorageKey(getLegacyDraftKey(testId, uid));
 }
 
 export async function saveDraftAttempt(
@@ -442,7 +506,12 @@ export async function saveDraftAttempt(
 
   // Synchronous localStorage save first so reloads / beforeunload never lose state
   if (updated.status === 'in_progress') {
-    writeJsonStorage(getDraftKey(updated.testId, effectiveUid), updated);
+    writeJsonStorage(getDraftKey(updated.testId, effectiveUid, updated.mode), updated);
+    const legacyKey = getLegacyDraftKey(updated.testId, effectiveUid);
+    const legacy = readDraftFromKey(legacyKey, updated.testId);
+    if (legacy && legacy.mode === updated.mode) {
+      removeStorageKey(legacyKey);
+    }
   }
 
   if (!isSignedInUid(uid)) {
@@ -495,12 +564,12 @@ export async function submitCermatAttempt(
     updatedAt: now,
   };
 
-  // Persist locally immediately and remove active draft
+  // Persist locally immediately and remove active draft for the submitted mode only
   writeJsonStorage(getLatestKey(test.id, effectiveUid), submitted);
   upsertLocalHistory(submitted, effectiveUid);
-  clearDraftAttempt(test.id, effectiveUid);
+  clearDraftAttempt(test.id, effectiveUid, attempt.mode);
   if (attempt.uid && attempt.uid !== effectiveUid) {
-    clearDraftAttempt(test.id, attempt.uid);
+    clearDraftAttempt(test.id, attempt.uid, attempt.mode);
   }
 
   if (isSignedInUid(uid)) {
@@ -795,14 +864,35 @@ async function parseApiErrorMessage(res: Response, fallback: string): Promise<st
 // Public & Admin CERMAT Catalog / Formulas API
 // ---------------------------------------------------------------------------
 
-export async function loadUserTestCatalog(_uid?: string | null): Promise<CermatTest[]> {
-  const staticTests = Array.isArray(CERMAT_TESTS) ? [...CERMAT_TESTS] : [];
+function toLockedCatalogPreview(test: CermatTest): CermatTest {
+  return {
+    ...test,
+    questions: [],
+    parentContexts: [],
+    questionCount: Array.isArray(test.questions) && test.questions.length > 0
+      ? test.questions.length
+      : test.officialQuestionCount,
+    locked: true,
+  };
+}
+
+export async function loadUserTestCatalog(
+  _uid?: string | null,
+  options?: { hasPaidAccess?: boolean }
+): Promise<CermatTest[]> {
+  const hasPaidAccess = Boolean(options?.hasPaidAccess);
+  const rawStaticTests = Array.isArray(CERMAT_TESTS)
+    ? CERMAT_TESTS.filter((t) => t.isPublic === true && t.isHidden !== true && t.isLinkOnly !== true)
+    : [];
+  const fallbackStaticTests = hasPaidAccess
+    ? rawStaticTests.map((t) => ({ ...t, locked: false }))
+    : rawStaticTests.map(toLockedCatalogPreview);
 
   try {
     const headers = await getOptionalAuthHeaders();
     const res = await fetch('/api/cermat-tests', { headers });
     if (!res.ok) {
-      return staticTests;
+      return fallbackStaticTests;
     }
     const data = (await res.json()) as { tests?: unknown; seeded?: unknown };
     const seeded = Boolean(data?.seeded);
@@ -812,52 +902,114 @@ export async function loadUserTestCatalog(_uid?: string | null): Promise<CermatT
     if (seeded) {
       return tests;
     }
-    return tests.length > 0 ? tests : staticTests;
+    return tests.length > 0 ? tests : fallbackStaticTests;
   } catch {
-    // Gracefully fall back to static catalog when offline or in non-browser tests
-    return staticTests;
+    // Gracefully fall back to static catalog previews when offline or in non-browser tests
+    return fallbackStaticTests;
   }
 }
 
-export async function loadCermatTestById(
+export async function fetchCermatTestDetail(
   testId: string,
-  _uid?: string | null
-): Promise<CermatTest | null> {
+  options?: { uid?: string | null; shareToken?: string | null }
+): Promise<CermatTestLoadResult> {
   const trimmed = typeof testId === 'string' ? testId.trim() : '';
-  if (!trimmed) return null;
+  if (!trimmed) {
+    return { test: null, status: 'not_found' };
+  }
+
+  const shareToken =
+    typeof options?.shareToken === 'string' ? options.shareToken.trim() : '';
+  const querySuffix = shareToken ? `?token=${encodeURIComponent(shareToken)}` : '';
 
   try {
     const headers = await getOptionalAuthHeaders();
-    const res = await fetch(`/api/cermat-tests/${encodeURIComponent(trimmed)}`, { headers });
+    const res = await fetch(`/api/cermat-tests/${encodeURIComponent(trimmed)}${querySuffix}`, {
+      headers,
+    });
+
     if (res.ok) {
       const data = (await res.json()) as { test?: CermatTest | null; seeded?: unknown };
       if (typeof data?.seeded === 'boolean') {
         lastKnownCatalogSeeded = data.seeded;
       }
       if (data?.test) {
-        return data.test;
+        return { test: data.test, status: 'ok' };
       }
       if (data?.seeded === false) {
-        return getCermatTestById(trimmed) ?? null;
+        const staticTest = getCermatTestById(trimmed) ?? null;
+        return { test: staticTest, status: staticTest ? 'ok' : 'not_found' };
       }
-      return null;
+      return { test: null, status: 'not_found' };
     }
+
+    if (res.status === 403) {
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        testMeta?: CermatTestAccessMeta;
+      };
+      return {
+        test: null,
+        status: 'locked',
+        error:
+          data?.error ||
+          'Přijímačkové testy jsou dostupné pro předplatitele ProEducator Premium.',
+        testMeta: data?.testMeta,
+      };
+    }
+
+    if (res.status === 401) {
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        testMeta?: CermatTestAccessMeta;
+      };
+      return {
+        test: null,
+        status: 'auth_required',
+        error:
+          data?.error ||
+          'Pro otevření tohoto sdíleného testu se prosím přihlas nebo zdarma zaregistruj.',
+        testMeta: data?.testMeta,
+      };
+    }
+
     if (res.status === 404) {
       const errData = (await res.json().catch(() => ({}))) as { seeded?: unknown };
-      const isSeeded =
-        typeof errData?.seeded === 'boolean' ? errData.seeded : lastKnownCatalogSeeded === true;
       if (typeof errData?.seeded === 'boolean') {
         lastKnownCatalogSeeded = errData.seeded;
       }
-      if (!isSeeded) {
-        return getCermatTestById(trimmed) ?? null;
+      if (errData?.seeded === false) {
+        // Katalog ještě nebyl naseedován do Firestore – použij výchozí statický test
+        const staticTest = getCermatTestById(trimmed) ?? null;
+        return { test: staticTest, status: staticTest ? 'ok' : 'not_found' };
       }
-      return null;
+      return { test: null, status: 'not_found' };
     }
-    return getCermatTestById(trimmed) ?? null;
+
+    return {
+      test: null,
+      status: 'error',
+      error: await parseApiErrorMessage(res, 'Nepodařilo se načíst zadání testu.'),
+    };
   } catch {
-    return getCermatTestById(trimmed) ?? null;
+    return {
+      test: null,
+      status: 'error',
+      error: 'Nepodařilo se spojit se serverem při načítání testu.',
+    };
   }
+}
+
+export async function loadCermatTestById(
+  testId: string,
+  uid?: string | null,
+  options?: { shareToken?: string | null }
+): Promise<CermatTest | null> {
+  const result = await fetchCermatTestDetail(testId, {
+    uid,
+    shareToken: options?.shareToken,
+  });
+  return result.test;
 }
 
 export async function loadCermatFormulas(): Promise<CermatFormulaSection[]> {
@@ -914,19 +1066,28 @@ export async function adminCreateCermatTest(test: CermatTest): Promise<CermatTes
   return data.test;
 }
 
-export async function adminUpdateCermatTest(testId: string, test: CermatTest): Promise<CermatTest> {
+export async function adminUpdateCermatTest(
+  testId: string,
+  test: CermatTest,
+  options?: { regenerateShareToken?: boolean }
+): Promise<CermatTest> {
   const trimmed = typeof testId === 'string' ? testId.trim() : '';
   if (!trimmed) {
     throw new Error('Chybí ID testu pro úpravu.');
   }
   const authHeaders = await getRequiredAuthHeaders();
+  const payload = stripUndefined({
+    ...test,
+    id: trimmed,
+    ...(options?.regenerateShareToken ? { regenerateShareToken: true } : {}),
+  });
   const res = await fetch(`/api/admin/cermat-tests/${encodeURIComponent(trimmed)}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
       ...authHeaders,
     },
-    body: JSON.stringify(stripUndefined({ ...test, id: trimmed })),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(await parseApiErrorMessage(res, 'Nepodařilo se uložit změny testu.'));
@@ -989,6 +1150,158 @@ export async function adminSeedDefaultCermatTests(
     skippedTests: Number(data?.skippedTests || 0),
     seededFormulas: Boolean(data?.seededFormulas),
   };
+}
+
+export const ALLOWED_CERMAT_IMAGE_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+] as const;
+
+export const MAX_CERMAT_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_CERMAT_IMAGE_DIMENSION = 2000;
+
+export function validateCermatImageFile(
+  file: Pick<File, 'type' | 'size' | 'name'> | null | undefined
+): { ok: boolean; error?: string } {
+  if (!file) {
+    return { ok: false, error: 'Vyberte prosím soubor s obrázkem.' };
+  }
+  const mime = (file.type || '').toLowerCase();
+  if (!(ALLOWED_CERMAT_IMAGE_TYPES as readonly string[]).includes(mime)) {
+    return {
+      ok: false,
+      error: 'Podporované jsou pouze obrázky JPG, PNG, WebP nebo GIF.',
+    };
+  }
+  if (!Number.isFinite(file.size) || file.size <= 0) {
+    return { ok: false, error: 'Soubor obrázku je prázdný.' };
+  }
+  if (file.size > MAX_CERMAT_IMAGE_BYTES) {
+    return {
+      ok: false,
+      error: 'Obrázek je příliš velký. Maximální velikost je 10 MB.',
+    };
+  }
+  return { ok: true };
+}
+
+function extensionForImageMime(mime: string): string {
+  switch (mime.toLowerCase()) {
+    case 'image/png':
+      return 'png';
+    case 'image/webp':
+      return 'webp';
+    case 'image/gif':
+      return 'gif';
+    default:
+      return 'jpg';
+  }
+}
+
+async function maybeDownscaleCermatImage(file: File): Promise<{ blob: Blob; contentType: string }> {
+  const mime = (file.type || 'image/jpeg').toLowerCase();
+  // Zachovej animované GIFy nebo prostředí bez prohlížečového DOM/Canvas beze změny
+  if (mime === 'image/gif' || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return { blob: file, contentType: mime };
+  }
+
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const origW = img.naturalWidth || img.width;
+        const origH = img.naturalHeight || img.height;
+        if (
+          !origW ||
+          !origH ||
+          (origW <= MAX_CERMAT_IMAGE_DIMENSION && origH <= MAX_CERMAT_IMAGE_DIMENSION)
+        ) {
+          URL.revokeObjectURL(objectUrl);
+          resolve({ blob: file, contentType: mime });
+          return;
+        }
+
+        const scale = MAX_CERMAT_IMAGE_DIMENSION / Math.max(origW, origH);
+        const targetW = Math.max(1, Math.round(origW * scale));
+        const targetH = Math.max(1, Math.round(origH * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          resolve({ blob: file, contentType: mime });
+          return;
+        }
+        if (mime === 'image/jpeg') {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, targetW, targetH);
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const outputMime = mime === 'image/png' ? 'image/png' : mime === 'image/webp' ? 'image/webp' : 'image/jpeg';
+        canvas.toBlob(
+          (resized) => {
+            URL.revokeObjectURL(objectUrl);
+            if (resized && resized.size > 0 && resized.size < file.size) {
+              resolve({ blob: resized, contentType: outputMime });
+            } else {
+              resolve({ blob: file, contentType: mime });
+            }
+          },
+          outputMime,
+          outputMime === 'image/png' ? undefined : 0.88
+        );
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        resolve({ blob: file, contentType: mime });
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve({ blob: file, contentType: mime });
+    };
+    img.src = objectUrl;
+  });
+}
+
+/**
+ * Nahraje fotku/obrázek k úloze nebo podkladu CERMAT testu do Firebase Storage
+ * pod učitelským jmenným prostorem `questions/{teacherUid}/cermat/...` s povinným ownerId metadata.
+ */
+export async function uploadCermatTestImage(
+  file: File,
+  options?: { scope?: 'question' | 'context'; itemId?: string }
+): Promise<string> {
+  const validation = validateCermatImageFile(file);
+  if (!validation.ok) {
+    throw new Error(validation.error || 'Neplatný soubor obrázku.');
+  }
+
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Pro nahrání fotky musíte být přihlášeni jako učitel.');
+  }
+
+  const { blob, contentType } = await maybeDownscaleCermatImage(file);
+  const scope = options?.scope === 'context' ? 'ctx' : 'q';
+  const safeItem = String(options?.itemId || 'img')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 32) || 'img';
+  const randomSuffix = Math.random().toString(36).slice(2, 8);
+  const ext = extensionForImageMime(contentType);
+  const objectPath = `questions/${uid}/cermat/${scope}_${safeItem}_${Date.now()}_${randomSuffix}.${ext}`;
+
+  const fileRef = storageRef(storage, objectPath);
+  await uploadBytes(fileRef, blob, {
+    contentType,
+    customMetadata: {
+      ownerId: uid,
+    },
+  });
+  return getDownloadURL(fileRef);
 }
 
 export async function adminSaveCermatFormulas(

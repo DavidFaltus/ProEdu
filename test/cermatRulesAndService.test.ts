@@ -21,6 +21,7 @@ import {
   clearDraftAttempt,
   createFreshAttempt,
   getActiveDraftAttempt,
+  getActiveDraftsByMode,
   loadBestScoresByTest,
   loadLatestSubmittedAttempt,
   loadUserTestCatalog,
@@ -287,11 +288,11 @@ describe('cermatTestService localStorage workflow (guest & SSR safety)', () => {
 
     await saveDraftAttempt(mutated);
 
-    // Key must use proedu_cermat_ prefix so AuthContext clears it on logout
-    const rawStored = globalThis.localStorage.getItem(`proedu_cermat_draft_guest_${SAMPLE_MATH_TEST.id}`);
-    assert.ok(rawStored, 'Draft must be saved under proedu_cermat_draft_* key');
+    // Key must use proedu_cermat_draft_*_{mode} prefix so AuthContext clears it on logout
+    const rawStored = globalThis.localStorage.getItem(`proedu_cermat_draft_guest_${SAMPLE_MATH_TEST.id}_exam`);
+    assert.ok(rawStored, 'Draft must be saved under proedu_cermat_draft_*_{mode} key');
 
-    const restored = getActiveDraftAttempt(SAMPLE_MATH_TEST.id);
+    const restored = getActiveDraftAttempt(SAMPLE_MATH_TEST.id, null, 'exam');
     assert.ok(restored);
     assert.equal(restored.id, fresh.id);
     assert.equal(restored.remainingSeconds, 3900);
@@ -299,8 +300,38 @@ describe('cermatTestService localStorage workflow (guest & SSR safety)', () => {
     assert.deepEqual(restored.flaggedQuestionIds, ['q2']);
     assert.deepEqual(restored.answers.q1, { type: 'single_choice', selectedKey: 'B' });
 
+    // Separate training draft coexists without overwriting exam draft
+    const trainingFresh = createFreshAttempt(SAMPLE_MATH_TEST, 'training');
+    trainingFresh.answers = { q1: { type: 'single_choice', selectedKey: 'A' } };
+    await saveDraftAttempt(trainingFresh);
+
+    const byMode = getActiveDraftsByMode(SAMPLE_MATH_TEST.id);
+    assert.equal(byMode.exam?.id, fresh.id);
+    assert.equal(byMode.training?.id, trainingFresh.id);
+
+    // Clearing only exam draft preserves training draft
+    clearDraftAttempt(SAMPLE_MATH_TEST.id, null, 'exam');
+    assert.equal(getActiveDraftAttempt(SAMPLE_MATH_TEST.id, null, 'exam'), null);
+    assert.equal(getActiveDraftAttempt(SAMPLE_MATH_TEST.id, null, 'training')?.id, trainingFresh.id);
+
+    // Clearing without mode removes all drafts for the test
     clearDraftAttempt(SAMPLE_MATH_TEST.id);
     assert.equal(getActiveDraftAttempt(SAMPLE_MATH_TEST.id), null);
+  });
+
+  test('submitting one mode clears only that mode draft and preserves the other mode draft', async () => {
+    const trainingDraft = createFreshAttempt(SAMPLE_MATH_TEST, 'training');
+    trainingDraft.answers = { q1: { type: 'single_choice', selectedKey: 'B' } };
+    await saveDraftAttempt(trainingDraft);
+
+    const examDraft = createFreshAttempt(SAMPLE_MATH_TEST, 'exam');
+    examDraft.answers = { q1: { type: 'single_choice', selectedKey: 'A' } };
+    await saveDraftAttempt(examDraft);
+
+    await submitCermatAttempt(SAMPLE_MATH_TEST, examDraft);
+
+    assert.equal(getActiveDraftAttempt(SAMPLE_MATH_TEST.id, null, 'exam'), null);
+    assert.equal(getActiveDraftAttempt(SAMPLE_MATH_TEST.id, null, 'training')?.id, trainingDraft.id);
   });
 
   test('submitCermatAttempt evaluates answers, clears draft, saves latest & history, and supports post-submit self-assessment', async () => {
@@ -453,7 +484,7 @@ describe(
       ...overrides,
     });
 
-    test('cermatTests allows teacher CRUD and authenticated read of public non-hidden tests only', async () => {
+    test('cermatTests restricts direct Firestore reads and writes to teachers only (students must use backend API)', async () => {
       const publicTest = {
         id: 'cermat-cj-2026-1',
         slug: 'cermat-cj-2026-1',
@@ -467,6 +498,7 @@ describe(
         description: 'Didaktický test',
         isPublic: true,
         isHidden: false,
+        isLinkOnly: false,
         parentContexts: [],
         questions: [],
         createdBy: 'teacher_1',
@@ -475,17 +507,25 @@ describe(
       };
 
       await assertSucceeds(setDoc(doc(teacherDb(), 'cermatTests', 'cermat-cj-2026-1'), publicTest));
-      await assertSucceeds(getDoc(doc(studentDb(), 'cermatTests', 'cermat-cj-2026-1')));
+      // Direct Firestore read is denied to both students and guests so Premium & link-only gating cannot be bypassed
+      await assertFails(getDoc(doc(studentDb(), 'cermatTests', 'cermat-cj-2026-1')));
       await assertFails(getDoc(doc(unauthDb(), 'cermatTests', 'cermat-cj-2026-1')));
+      await assertSucceeds(getDoc(doc(teacherDb(), 'cermatTests', 'cermat-cj-2026-1')));
 
       // Student cannot write or delete cermatTests
       await assertFails(setDoc(doc(studentDb(), 'cermatTests', 'hacked'), publicTest));
       await assertFails(updateDoc(doc(studentDb(), 'cermatTests', 'cermat-cj-2026-1'), { title: 'Hacked' }));
       await assertFails(deleteDoc(doc(studentDb(), 'cermatTests', 'cermat-cj-2026-1')));
 
-      // Hidden or non-public test cannot be read by student, but teacher can read it
+      // Teacher can save link-only fields (isLinkOnly + shareToken)
       await assertSucceeds(
-        updateDoc(doc(teacherDb(), 'cermatTests', 'cermat-cj-2026-1'), { isHidden: true, updatedAt: nowIso })
+        updateDoc(doc(teacherDb(), 'cermatTests', 'cermat-cj-2026-1'), {
+          isPublic: false,
+          isHidden: false,
+          isLinkOnly: true,
+          shareToken: 'abc123XYZ_secretToken9876',
+          updatedAt: nowIso,
+        })
       );
       await assertFails(getDoc(doc(studentDb(), 'cermatTests', 'cermat-cj-2026-1')));
       await assertSucceeds(getDoc(doc(teacherDb(), 'cermatTests', 'cermat-cj-2026-1')));

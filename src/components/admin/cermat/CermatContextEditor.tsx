@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import type { CermatFootnote, CermatParentContext } from '../../../types/cermat';
 import { CermatContentRenderer } from '../../cermat/CermatContentRenderer';
+import { CermatImageUploader } from './CermatImageUploader';
 import {
   BookCyanIcon,
   InfoPinkIcon,
@@ -535,21 +536,16 @@ export const CermatContextEditor: React.FC<CermatContextEditorProps> = ({
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-bold text-gray-700 mb-1">
-                            URL obrázku (volitelné)
-                          </label>
-                          <input
-                            type="url"
-                            value={ctx.imageUrl || ''}
-                            onChange={(e) =>
-                              updateContext(index, { imageUrl: e.target.value || undefined })
-                            }
-                            placeholder="https://..."
-                            className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs"
-                          />
-                        </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+                        <CermatImageUploader
+                          value={ctx.imageUrl}
+                          scope="context"
+                          itemId={ctx.id}
+                          label="Fotka / obrázek k podkladu (volitelné)"
+                          onChange={(nextUrl) =>
+                            updateContext(index, { imageUrl: nextUrl })
+                          }
+                        />
                         <div>
                           <label className="block text-xs font-bold text-gray-700 mb-1">
                             Popisek obrázku

@@ -53,8 +53,31 @@ function getQuestionsPointsSum(test: CermatTest): number {
   return (test.questions || []).reduce((sum, q) => sum + (Number(q.maxPoints) || 0), 0);
 }
 
+type TestVisibilityMode = 'public' | 'link_only' | 'hidden';
+
+function getTestVisibilityMode(test: CermatTest): TestVisibilityMode {
+  if (test.isLinkOnly === true && test.isHidden !== true) {
+    return 'link_only';
+  }
+  if (test.isPublic === true && test.isHidden !== true) {
+    return 'public';
+  }
+  return 'hidden';
+}
+
 function isTestPublished(test: CermatTest): boolean {
-  return test.isPublic === true && test.isHidden !== true;
+  return getTestVisibilityMode(test) === 'public';
+}
+
+function buildShareTestUrl(test: CermatTest, mode?: 'exam' | 'training'): string | null {
+  const token = typeof test.shareToken === 'string' ? test.shareToken.trim() : '';
+  if (!token) return null;
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://www.proeducator.eu';
+  const modeQuery = mode ? `&mode=${mode}` : '';
+  return `${origin}/testy/${encodeURIComponent(test.id)}?token=${encodeURIComponent(token)}${modeQuery}`;
 }
 
 function createBlankTest(subject: CermatSubject = 'cj'): CermatTest {
@@ -77,6 +100,7 @@ function createBlankTest(subject: CermatSubject = 'cj'): CermatTest {
     description: '',
     isPublic: false,
     isHidden: true,
+    isLinkOnly: false,
     parentContexts: [],
     questions: [],
   };
@@ -106,6 +130,7 @@ export default function CermatTestsManager() {
   const [editorTab, setEditorTab] = useState<EditorSubTab>('basic');
   const [isDirty, setIsDirty] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
+  const [regeneratingToken, setRegeneratingToken] = useState<boolean>(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState<boolean>(false);
 
   const loadTests = useCallback(async () => {
@@ -239,20 +264,73 @@ export default function CermatTestsManager() {
     }
   };
 
+  const handleCopyShareLink = async (test: CermatTest, mode?: 'exam' | 'training') => {
+    const url = buildShareTestUrl(test, mode);
+    if (!url) {
+      toast.error('Test zatím nemá vygenerovaný tajný odkaz. Nejprve test uložte.');
+      return;
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const tempInput = document.createElement('input');
+        tempInput.value = url;
+        document.body.appendChild(tempInput);
+        tempInput.select();
+        document.execCommand('copy');
+        document.body.removeChild(tempInput);
+      }
+      const modeLabel =
+        mode === 'exam' ? ' (režim zkoušky)' : mode === 'training' ? ' (tréninkový režim)' : '';
+      toast.success(`Tajný odkaz${modeLabel} byl zkopírován do schránky.`);
+    } catch {
+      toast.error('Odkaz se nepodařilo zkopírovat automaticky. Zkopírujte jej prosím z pole ručně.');
+    }
+  };
+
+  const handleRegenerateShareToken = async () => {
+    if (!editingTest || isCreatingNew) return;
+    setRegeneratingToken(true);
+    try {
+      const payload: CermatTest = {
+        ...editingTest,
+        isLinkOnly: true,
+        isPublic: false,
+        isHidden: false,
+      };
+      const saved = await adminUpdateCermatTest(payload.id, payload, {
+        regenerateShareToken: true,
+      });
+      setEditingTest(deepCloneTest(saved));
+      setIsDirty(false);
+      await loadTests();
+      toast.success('Byl vygenerován nový tajný odkaz. Původní odkaz přestal fungovat.');
+    } catch (err: unknown) {
+      console.error('Failed to regenerate share token:', err);
+      toast.error(err instanceof Error ? err.message : 'Nepodařilo se vygenerovat nový odkaz.');
+    } finally {
+      setRegeneratingToken(false);
+    }
+  };
+
   const handleTogglePublish = async (test: CermatTest) => {
-    const currentlyPublished = isTestPublished(test);
+    const mode = getTestVisibilityMode(test);
+    const shouldHide = mode !== 'hidden';
     const updated: CermatTest = {
       ...deepCloneTest(test),
-      isPublic: !currentlyPublished,
-      isHidden: currentlyPublished,
+      isPublic: !shouldHide,
+      isHidden: shouldHide,
+      isLinkOnly: false,
+      shareToken: undefined,
     };
     setBusyTestId(test.id);
     try {
       await adminUpdateCermatTest(test.id, updated);
       toast.success(
-        currentlyPublished
+        shouldHide
           ? `Test „${test.title}“ byl skryt jako koncept.`
-          : `Test „${test.title}“ byl publikován studentům.`
+          : `Test „${test.title}“ byl publikován do katalogu (Premium).`
       );
       await loadTests();
     } catch (err: unknown) {
@@ -278,6 +356,8 @@ export default function CermatTestsManager() {
       title: `${test.title} (kopie)`,
       isPublic: false,
       isHidden: true,
+      isLinkOnly: false,
+      shareToken: undefined,
     };
 
     setBusyTestId(test.id);
@@ -835,63 +915,175 @@ export default function CermatTestsManager() {
                 />
               </div>
 
-              {/* Visibility Toggles */}
-              <div className="rounded-2xl border border-gray-200 bg-gray-50/70 p-4 space-y-3">
-                <div className="flex items-center gap-2">
-                  <StarYellowIcon size={16} />
-                  <span className="text-xs font-black text-gray-800 uppercase tracking-wide">
-                    Viditelnost a publikace
-                  </span>
-                </div>
+              {/* Visibility & Access Mode */}
+              {(() => {
+                const visibilityMode = getTestVisibilityMode(editingTest);
+                const shareUrl = buildShareTestUrl(editingTest);
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <label className="flex items-start gap-3 rounded-xl border border-gray-200 bg-white p-3 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(editingTest.isPublic)}
-                      onChange={(e) =>
-                        mutateEditingTest((prev) => ({
-                          ...prev,
-                          isPublic: e.target.checked,
-                          ...(e.target.checked ? { isHidden: false } : {}),
-                        }))
-                      }
-                      className="mt-0.5"
-                    />
-                    <div>
-                      <div className="text-xs font-bold text-gray-800">
-                        Veřejný test (isPublic)
-                      </div>
-                      <p className="text-[11px] text-gray-500">
-                        Test je povolen pro zobrazení přihlášeným i nepřihlášeným studentům.
-                      </p>
-                    </div>
-                  </label>
+                const applyVisibilityMode = (nextMode: TestVisibilityMode) => {
+                  mutateEditingTest((prev) => {
+                    if (nextMode === 'public') {
+                      return { ...prev, isPublic: true, isHidden: false, isLinkOnly: false };
+                    }
+                    if (nextMode === 'link_only') {
+                      return { ...prev, isPublic: false, isHidden: false, isLinkOnly: true };
+                    }
+                    return { ...prev, isPublic: false, isHidden: true, isLinkOnly: false };
+                  });
+                };
 
-                  <label className="flex items-start gap-3 rounded-xl border border-gray-200 bg-white p-3 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(editingTest.isHidden)}
-                      onChange={(e) =>
-                        mutateEditingTest((prev) => ({
-                          ...prev,
-                          isHidden: e.target.checked,
-                          ...(e.target.checked ? { isPublic: false } : {}),
-                        }))
-                      }
-                      className="mt-0.5"
-                    />
-                    <div>
-                      <div className="text-xs font-bold text-gray-800">
-                        Skrytý koncept (isHidden)
-                      </div>
-                      <p className="text-[11px] text-gray-500">
-                        Zobrazí se pouze v učitelském panelu, studenti jej v katalogu neuvidí.
-                      </p>
+                return (
+                  <div className="rounded-2xl border border-gray-200 bg-gray-50/70 p-4 space-y-4">
+                    <div className="flex items-center gap-2">
+                      <StarYellowIcon size={16} />
+                      <span className="text-xs font-black text-gray-800 uppercase tracking-wide">
+                        Viditelnost a přístup k testu
+                      </span>
                     </div>
-                  </label>
-                </div>
-              </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <label
+                        className={`flex items-start gap-3 rounded-xl border p-3 cursor-pointer transition-colors ${
+                          visibilityMode === 'public'
+                            ? 'border-emerald-400 bg-emerald-50/60 ring-1 ring-emerald-200'
+                            : 'border-gray-200 bg-white hover:border-gray-300'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="cermat-visibility-mode"
+                          checked={visibilityMode === 'public'}
+                          onChange={() => applyVisibilityMode('public')}
+                          className="mt-0.5"
+                        />
+                        <div>
+                          <div className="text-xs font-bold text-gray-800">
+                            Veřejný v katalogu (Premium)
+                          </div>
+                          <p className="text-[11px] text-gray-500 mt-0.5">
+                            Zobrazí se v sekci /testy. Otevřít jej mohou předplatitelé Premium, studenti kurzů a učitelé.
+                          </p>
+                        </div>
+                      </label>
+
+                      <label
+                        className={`flex items-start gap-3 rounded-xl border p-3 cursor-pointer transition-colors ${
+                          visibilityMode === 'link_only'
+                            ? 'border-violet-400 bg-violet-50/70 ring-1 ring-violet-200'
+                            : 'border-gray-200 bg-white hover:border-gray-300'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="cermat-visibility-mode"
+                          checked={visibilityMode === 'link_only'}
+                          onChange={() => applyVisibilityMode('link_only')}
+                          className="mt-0.5"
+                        />
+                        <div>
+                          <div className="text-xs font-bold text-gray-800">
+                            Pouze přes tajný odkaz
+                          </div>
+                          <p className="text-[11px] text-gray-500 mt-0.5">
+                            Nezobrazuje se v katalogu. Otevřít jej může každý přihlášený uživatel s odkazem (i bez Premium).
+                          </p>
+                        </div>
+                      </label>
+
+                      <label
+                        className={`flex items-start gap-3 rounded-xl border p-3 cursor-pointer transition-colors ${
+                          visibilityMode === 'hidden'
+                            ? 'border-gray-400 bg-gray-100/80 ring-1 ring-gray-200'
+                            : 'border-gray-200 bg-white hover:border-gray-300'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="cermat-visibility-mode"
+                          checked={visibilityMode === 'hidden'}
+                          onChange={() => applyVisibilityMode('hidden')}
+                          className="mt-0.5"
+                        />
+                        <div>
+                          <div className="text-xs font-bold text-gray-800">
+                            Skrytý koncept
+                          </div>
+                          <p className="text-[11px] text-gray-500 mt-0.5">
+                            Zobrazí se pouze v učitelském panelu. Studenti k němu nemají žádný přístup.
+                          </p>
+                        </div>
+                      </label>
+                    </div>
+
+                    {visibilityMode === 'link_only' && (
+                      <div className="rounded-xl border border-violet-200 bg-white p-3.5 space-y-2.5">
+                        <div className="flex items-center gap-2 text-xs font-black text-violet-900">
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                            className="w-4 h-4 text-violet-600 shrink-0"
+                          >
+                            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                          </svg>
+                          <span>Tajný sdílený odkaz k tomuto testu</span>
+                        </div>
+
+                        {shareUrl ? (
+                          <>
+                            <input
+                              type="text"
+                              readOnly
+                              value={shareUrl}
+                              onFocus={(e) => e.currentTarget.select()}
+                              aria-label="Tajný odkaz na test"
+                              className="w-full px-3 py-2 rounded-lg border border-violet-200 bg-violet-50/40 text-xs font-mono text-gray-800 select-all"
+                            />
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyShareLink(editingTest, 'training')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer transition-colors"
+                              >
+                                <span>Zkopírovat odkaz (Trénink)</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyShareLink(editingTest, 'exam')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-300 bg-violet-50 hover:bg-violet-100 text-violet-900 text-xs font-bold cursor-pointer transition-colors"
+                              >
+                                <span>Zkopírovat odkaz (Zkouška)</span>
+                              </button>
+                              {!isCreatingNew && (
+                                <button
+                                  type="button"
+                                  disabled={regeneratingToken || saving}
+                                  onClick={() => void handleRegenerateShareToken()}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors"
+                                >
+                                  <span>
+                                    {regeneratingToken ? 'Generuji...' : 'Vygenerovat nový odkaz'}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        ) : (
+                          <p className="text-xs font-semibold text-violet-800 bg-violet-50 rounded-lg px-3 py-2">
+                            Tajný odkaz se vygeneruje automaticky ihned po kliknutí na{' '}
+                            <strong>{isCreatingNew ? 'Vytvořit test' : 'Uložit změny'}</strong>.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1057,7 +1249,9 @@ export default function CermatTestsManager() {
           ) : (
             <div className="space-y-3">
               {filteredTests.map((test) => {
-                const published = isTestPublished(test);
+                const visibilityMode = getTestVisibilityMode(test);
+                const published = visibilityMode === 'public';
+                const isLinkOnly = visibilityMode === 'link_only';
                 const actualQuestions = (test.questions || []).length;
                 const pointsSum = getQuestionsPointsSum(test);
                 const pointsMismatch = pointsSum !== test.maxPoints;
@@ -1067,7 +1261,11 @@ export default function CermatTestsManager() {
                   <div
                     key={test.id}
                     className={`bg-white rounded-2xl border p-4 sm:p-5 shadow-xs transition-all ${
-                      published ? 'border-gray-200' : 'border-dashed border-gray-300 bg-gray-50/40'
+                      published
+                        ? 'border-gray-200'
+                        : isLinkOnly
+                        ? 'border-violet-200 bg-violet-50/20'
+                        : 'border-dashed border-gray-300 bg-gray-50/40'
                     }`}
                   >
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -1093,15 +1291,37 @@ export default function CermatTestsManager() {
                             className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
                               published
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : isLinkOnly
+                                ? 'bg-violet-50 text-violet-800 border-violet-200'
                                 : 'bg-gray-100 text-gray-600 border-gray-200'
                             }`}
                           >
                             {published ? (
                               <CorrectCyanIcon size={12} />
+                            ) : isLinkOnly ? (
+                              <svg
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2.3"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                                className="w-3 h-3"
+                              >
+                                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                              </svg>
                             ) : (
                               <InfoPinkIcon size={12} />
                             )}
-                            <span>{published ? 'Publikováno' : 'Skrytý koncept'}</span>
+                            <span>
+                              {published
+                                ? 'Publikováno (Premium)'
+                                : isLinkOnly
+                                ? 'Pouze přes odkaz'
+                                : 'Skrytý koncept'}
+                            </span>
                           </span>
 
                           <span className="inline-flex items-center gap-1 text-xs font-semibold text-gray-500">
@@ -1158,17 +1378,28 @@ export default function CermatTestsManager() {
                           Upravit
                         </button>
 
+                        {isLinkOnly && test.shareToken && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyShareLink(test, 'training')}
+                            disabled={isBusy}
+                            className="px-3 py-2 rounded-xl border border-violet-300 bg-violet-50 hover:bg-violet-100 text-violet-900 text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Zkopírovat odkaz
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => handleTogglePublish(test)}
                           disabled={isBusy}
                           className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer disabled:opacity-50 ${
-                            published
+                            published || isLinkOnly
                               ? 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900'
                               : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
                           }`}
                         >
-                          {published ? 'Skrýt' : 'Publikovat'}
+                          {published || isLinkOnly ? 'Skrýt' : 'Publikovat'}
                         </button>
 
                         <button

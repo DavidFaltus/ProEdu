@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '../../lib/utils';
-import type { CermatTestBestScore } from '../../services/cermatTestService';
-import type { CermatSubject, CermatTest, CermatTestMode, CermatUserAttempt } from '../../types/cermat';
-import { isQuestionAnswered } from '../../utils/cermatEvaluator';
+import type {
+  CermatTestBestScore,
+  CermatTestDraftsByMode,
+} from '../../services/cermatTestService';
+import type { CermatSubject, CermatTest, CermatTestMode } from '../../types/cermat';
 import { CermatTestNotebook, CermatTestPlaceholderNotebook } from './CermatTestNotebook';
 
 const PLACEHOLDER_CANDIDATE_YEARS = [2025, 2024, 2023, 2022] as const;
@@ -80,11 +82,12 @@ export interface CermatTestShelfProps {
   tests: CermatTest[];
   selectedMode: CermatTestMode;
   bestScores: Record<string, CermatTestBestScore>;
-  draftsByTest: Record<string, CermatUserAttempt | null>;
+  draftsByTest: Record<string, CermatTestDraftsByMode>;
   showPlaceholders: boolean;
+  isLocked?: boolean;
   onStart: (test: CermatTest, mode: CermatTestMode, options?: { fresh?: boolean }) => void;
+  onUnlock?: (test: CermatTest) => void;
   onViewResult: (test: CermatTest, attemptId: string) => void;
-  onDiscardDraft: (test: CermatTest) => void;
 }
 
 export function CermatTestShelf({
@@ -94,9 +97,10 @@ export function CermatTestShelf({
   bestScores,
   draftsByTest,
   showPlaceholders,
+  isLocked = false,
   onStart,
+  onUnlock,
   onViewResult,
-  onDiscardDraft,
 }: CermatTestShelfProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -125,10 +129,19 @@ export function CermatTestShelf({
   }, [showPlaceholders, sortedTests]);
 
   const statusSummary = useMemo(() => {
+    if (isLocked) {
+      const count = sortedTests.length;
+      if (count === 0) return '0 dostupných testů';
+      if (count === 1) return '1 test v Premium';
+      if (count >= 2 && count <= 4) return `${count} testy v Premium`;
+      return `${count} testů v Premium`;
+    }
     const completedCount = sortedTests.filter((t) => Boolean(bestScores[t.id])).length;
-    const draftCount = sortedTests.filter((t) => Boolean(draftsByTest[t.id])).length;
+    const draftCount = sortedTests.filter((t) =>
+      Boolean(draftsByTest[t.id]?.training || draftsByTest[t.id]?.exam)
+    ).length;
     return formatShelfStatusSummary(sortedTests.length, completedCount, draftCount);
-  }, [sortedTests, bestScores, draftsByTest]);
+  }, [isLocked, sortedTests, bestScores, draftsByTest]);
 
   const updateScrollButtons = useCallback(() => {
     const el = scrollRef.current;
@@ -256,22 +269,19 @@ export function CermatTestShelf({
           )}
         >
           {sortedTests.map((test) => {
-            const draft = draftsByTest[test.id] ?? null;
-            const draftAnsweredCount = draft
-              ? test.questions.filter((q) => isQuestionAnswered(q, draft.answers[q.id])).length
-              : undefined;
+            const drafts = draftsByTest[test.id];
 
             return (
               <div key={test.id} className={CARD_SLOT_CLASS}>
                 <CermatTestNotebook
                   test={test}
                   selectedMode={selectedMode}
-                  bestScore={bestScores[test.id]}
-                  draft={draft}
-                  draftAnsweredCount={draftAnsweredCount}
+                  bestScore={isLocked ? undefined : bestScores[test.id]}
+                  drafts={isLocked ? undefined : drafts}
+                  locked={isLocked || Boolean(test.locked)}
                   onStart={onStart}
+                  onUnlock={onUnlock}
                   onViewResult={onViewResult}
-                  onDiscardDraft={onDiscardDraft}
                 />
               </div>
             );

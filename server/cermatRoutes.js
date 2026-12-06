@@ -11,6 +11,7 @@
  * - All incoming payloads are strictly validated and schema-whitelisted before writing to Firestore.
  */
 
+import crypto from 'node:crypto';
 import { sanitizeHttpUrl, sanitizeSvg } from './utils/svgSanitizer.js';
 
 const COLLECTION_TESTS = 'cermatTests';
@@ -37,6 +38,23 @@ const MAX_SVG_BYTES = 200 * 1024;
 const MAX_SEED_TESTS_BATCH = 50;
 
 const DOC_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
+const SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+export function generateCermatShareToken() {
+  return crypto.randomBytes(18).toString('base64url');
+}
+
+export function isValidCermatShareToken(value) {
+  return typeof value === 'string' && SHARE_TOKEN_RE.test(value.trim());
+}
+
+function timingSafeTokenEqual(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  const a = Buffer.from(provided.trim(), 'utf8');
+  const b = Buffer.from(expected.trim(), 'utf8');
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 // Dangerous HTML/SVG patterns rejected outright on server writes
 const DANGEROUS_TAG_RE =
@@ -1061,6 +1079,25 @@ export function validateCermatTestPayload(raw) {
     return { ok: false, error: 'Pole „isHidden“ musí být boolean (true/false).' };
   }
 
+  if (raw.isLinkOnly !== undefined && typeof raw.isLinkOnly !== 'boolean') {
+    return { ok: false, error: 'Pole „isLinkOnly“ musí být boolean (true/false).' };
+  }
+
+  let normalizedShareToken;
+  if (raw.shareToken !== undefined && raw.shareToken !== null && raw.shareToken !== '') {
+    if (typeof raw.shareToken !== 'string' || !isValidCermatShareToken(raw.shareToken)) {
+      return {
+        ok: false,
+        error: 'Pole „shareToken“ musí obsahovat 16–128 bezpečných znaků (písmena, čísla, pomlčky, podtržítka).',
+      };
+    }
+    normalizedShareToken = raw.shareToken.trim();
+  }
+
+  const isHidden = Boolean(raw.isHidden);
+  const isLinkOnly = Boolean(raw.isLinkOnly) && !isHidden;
+  const isPublic = isLinkOnly ? false : raw.isPublic;
+
   if (!Array.isArray(raw.parentContexts) || raw.parentContexts.length > 50) {
     return { ok: false, error: 'Pole „parentContexts“ musí být pole (max 50 kontextů).' };
   }
@@ -1102,8 +1139,10 @@ export function validateCermatTestPayload(raw) {
     maxPoints: raw.maxPoints,
     timeLimitMinutes: raw.timeLimitMinutes,
     description: descRes.value ?? '',
-    isPublic: raw.isPublic,
-    isHidden: Boolean(raw.isHidden),
+    isPublic,
+    isHidden,
+    isLinkOnly,
+    shareToken: isLinkOnly ? normalizedShareToken : undefined,
     parentContexts,
     questions,
   });
@@ -1215,9 +1254,48 @@ export function sortCermatTests(tests) {
 export function filterPublicCermatTests(tests) {
   return sortCermatTests(
     (Array.isArray(tests) ? tests : []).filter(
-      (t) => t && t.isPublic === true && t.isHidden !== true
+      (t) => t && t.isPublic === true && t.isHidden !== true && t.isLinkOnly !== true
     )
   );
+}
+
+function stripTestSecretFields(test) {
+  if (!test || typeof test !== 'object') return test;
+  const { shareToken: _ignoredToken, createdBy: _ignoredCreator, ...safe } = test;
+  return safe;
+}
+
+function extractTestAccessMeta(test) {
+  return {
+    id: test.id,
+    title: test.title,
+    subject: test.subject,
+    year: test.year,
+    termLabel: test.termLabel,
+  };
+}
+
+export function sanitizeCatalogTestForViewer(test, hasPaidAccess) {
+  const safe = stripTestSecretFields(test);
+  const questionCount = Array.isArray(test?.questions)
+    ? test.questions.length
+    : Number(test?.officialQuestionCount || 0);
+
+  if (!hasPaidAccess) {
+    return {
+      ...safe,
+      questions: [],
+      parentContexts: [],
+      questionCount,
+      locked: true,
+    };
+  }
+
+  return {
+    ...safe,
+    questionCount,
+    locked: false,
+  };
 }
 
 function defaultSerialize(obj) {
@@ -1241,6 +1319,14 @@ export function registerCermatRoutes(app, deps) {
     requireAuth,
     requireTeacher,
     optionalAuth,
+    isUserPaidOrTeacher = (user) =>
+      Boolean(
+        user &&
+          (user.role === 'teacher' ||
+            user.role === 'premium' ||
+            user.role === 'course' ||
+            (Array.isArray(user.enrolledCourseIds) && user.enrolledCourseIds.length > 0))
+      ),
     setPublicCatalogCacheHeaders,
     serializeTimestampFields = defaultSerialize,
   } = deps;
@@ -1252,7 +1338,7 @@ export function registerCermatRoutes(app, deps) {
   };
 
   // ===========================================================================
-  // PUBLIC READ ENDPOINTS (optional Bearer token to detect teacher preview)
+  // PUBLIC READ ENDPOINTS (optional Bearer token for Premium / link-only / teacher)
   // ===========================================================================
 
   app.get('/api/cermat-tests', optionalAuth, async (req, res) => {
@@ -1267,10 +1353,17 @@ export function registerCermatRoutes(app, deps) {
         id: d.id,
         ...serializeTimestampFields(d.data() || {}),
       }));
-      const tests = filterPublicCermatTests(rawTests);
+      const hasPaidAccess = Boolean(isUserPaidOrTeacher(req.user));
+      const tests = filterPublicCermatTests(rawTests).map((t) =>
+        sanitizeCatalogTestForViewer(t, hasPaidAccess)
+      );
 
-      applyPublicCache(req, res);
-      return res.json({ tests, seeded, source: 'firestore' });
+      if (req.user) {
+        res.setHeader('Cache-Control', 'private, no-store');
+      } else {
+        applyPublicCache(req, res);
+      }
+      return res.json({ tests, seeded, source: 'firestore', locked: !hasPaidAccess });
     } catch (err) {
       console.error('[CERMAT Public Tests List Error]:', err);
       return res.status(500).json({ error: 'Nepodařilo se načíst seznam přijímačkových testů.' });
@@ -1282,6 +1375,10 @@ export function registerCermatRoutes(app, deps) {
     if (!isValidCermatDocId(rawTestId)) {
       return res.status(400).json({ error: 'Neplatné ID testu.' });
     }
+
+    const providedToken = String(
+      req.query?.token || req.headers['x-cermat-share-token'] || ''
+    ).trim();
 
     try {
       const [directSnap, catalogSnap] = await Promise.all([
@@ -1302,10 +1399,22 @@ export function registerCermatRoutes(app, deps) {
         }
       }
 
+      const isTeacher = req.user?.role === 'teacher';
+      const hasPaidAccess = Boolean(isUserPaidOrTeacher(req.user));
+
       if (!foundSnap) {
-        if (!seeded) {
-          applyPublicCache(req, res);
+        if (!seeded && hasPaidAccess) {
+          res.setHeader('Cache-Control', 'private, no-store');
           return res.json({ test: null, seeded: false });
+        }
+        if (!seeded && !hasPaidAccess && !providedToken) {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return res.status(403).json({
+            error: 'Přijímačkové testy jsou dostupné pro předplatitele ProEducator Premium.',
+            code: 'PREMIUM_REQUIRED',
+            locked: true,
+            seeded: false,
+          });
         }
         return res.status(404).json({ error: 'Test nebyl nalezen.', seeded });
       }
@@ -1314,20 +1423,53 @@ export function registerCermatRoutes(app, deps) {
         id: foundSnap.id,
         ...serializeTimestampFields(foundSnap.data() || {}),
       };
-      const isTeacher = req.user?.role === 'teacher';
-      const isPublicVisible = test.isPublic === true && test.isHidden !== true;
 
-      if (!isPublicVisible && !isTeacher) {
+      res.setHeader('Cache-Control', 'private, no-store');
+
+      // Učitel má vždy náhled testu bez omezení (včetně konceptů a link-only bez tokenu)
+      if (isTeacher) {
+        return res.json({ test: stripTestSecretFields(test) });
+      }
+
+      // Test přístupný výhradně přes tajný odkaz (vyžaduje přihlášení, nevyžaduje Premium)
+      const isLinkOnlyTest =
+        test.isLinkOnly === true &&
+        test.isHidden !== true &&
+        isValidCermatShareToken(test.shareToken);
+
+      if (isLinkOnlyTest) {
+        if (!providedToken || !timingSafeTokenEqual(providedToken, test.shareToken)) {
+          return res.status(404).json({ error: 'Test nebyl nalezen.', seeded });
+        }
+        if (!req.user?.uid) {
+          return res.status(401).json({
+            error: 'Pro otevření tohoto sdíleného testu se prosím přihlas nebo zdarma zaregistruj.',
+            code: 'AUTH_REQUIRED',
+            requiresAuth: true,
+            testMeta: extractTestAccessMeta(test),
+          });
+        }
+        return res.json({ test: stripTestSecretFields(test) });
+      }
+
+      // Standardní veřejný test v katalogu (pouze Premium / kurz / učitel)
+      const isPublicCatalogTest =
+        test.isPublic === true && test.isHidden !== true && test.isLinkOnly !== true;
+
+      if (!isPublicCatalogTest) {
         return res.status(404).json({ error: 'Test nebyl nalezen.', seeded });
       }
 
-      if (isPublicVisible) {
-        applyPublicCache(req, res);
-      } else {
-        res.setHeader('Cache-Control', 'private, no-store');
+      if (!hasPaidAccess) {
+        return res.status(403).json({
+          error: 'Přijímačkové testy jsou dostupné pro předplatitele ProEducator Premium.',
+          code: 'PREMIUM_REQUIRED',
+          locked: true,
+          testMeta: extractTestAccessMeta(test),
+        });
       }
 
-      return res.json({ test });
+      return res.json({ test: stripTestSecretFields(test) });
     } catch (err) {
       console.error('[CERMAT Public Test Detail Error]:', err);
       return res.status(500).json({ error: 'Nepodařilo se načíst detail testu.' });
@@ -1493,8 +1635,15 @@ export function registerCermatRoutes(app, deps) {
         return res.status(409).json({ error: `Test se slugem „${validated.slug}“ již existuje.` });
       }
 
+      const shareToken = validated.isLinkOnly
+        ? isValidCermatShareToken(validated.shareToken)
+          ? validated.shareToken
+          : generateCermatShareToken()
+        : undefined;
+
       const testToSave = stripUndefinedDeep({
         ...validated,
+        shareToken,
         createdBy: req.user.uid,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1547,8 +1696,23 @@ export function registerCermatRoutes(app, deps) {
       }
 
       const existingData = existingSnap.exists ? serializeTimestampFields(existingSnap.data() || {}) : null;
+      const shouldRegenerateToken = body.regenerateShareToken === true;
+      let shareToken;
+      if (validated.isLinkOnly) {
+        if (shouldRegenerateToken) {
+          shareToken = generateCermatShareToken();
+        } else if (isValidCermatShareToken(validated.shareToken)) {
+          shareToken = validated.shareToken;
+        } else if (isValidCermatShareToken(existingData?.shareToken)) {
+          shareToken = existingData.shareToken;
+        } else {
+          shareToken = generateCermatShareToken();
+        }
+      }
+
       const testToSave = stripUndefinedDeep({
         ...validated,
+        shareToken,
         createdBy: existingData?.createdBy || req.user.uid,
         createdAt: existingData?.createdAt || nowIso,
         updatedAt: nowIso,

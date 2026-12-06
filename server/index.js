@@ -5833,7 +5833,7 @@ function checkMaterialFileRateLimit(req, materialId = null) {
 
 function isUserPaidOrTeacher(user) {
   if (!user) return false;
-  if (user.role === 'teacher' || user.role === 'premium') return true;
+  if (user.role === 'teacher' || user.role === 'premium' || user.role === 'course') return true;
   return (
     Array.isArray(user.enrolledCourseIds) &&
     user.enrolledCourseIds.length > 0
@@ -9197,12 +9197,13 @@ app.delete('/api/courses/:courseId/enroll/:studentUid', requireAuth, requireTeac
   }
 });
 
-// 12. Přijímačkové testy CERMAT & přehled vzorců (veřejné čtení přes API + učitelská správa)
+// 12. Přijímačkové testy CERMAT & přehled vzorců (veřejný katalog, Premium gating, link-only testy + učitelská správa)
 registerCermatRoutes(app, {
   db,
   requireAuth,
   requireTeacher,
   optionalAuth,
+  isUserPaidOrTeacher,
   setPublicCatalogCacheHeaders,
   serializeTimestampFields,
 });

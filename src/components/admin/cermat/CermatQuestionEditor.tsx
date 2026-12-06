@@ -15,6 +15,7 @@ import type {
   CermatTrueFalseGroupQuestion,
 } from '../../../types/cermat';
 import { CermatContentRenderer } from '../../cermat/CermatContentRenderer';
+import { CermatImageUploader } from './CermatImageUploader';
 import {
   BookCyanIcon,
   BrainPinkIcon,
@@ -790,24 +791,19 @@ export const CermatQuestionEditor: React.FC<CermatQuestionEditorProps> = ({
 
               {showMediaPanel && (
                 <div className="p-3.5 border-t border-gray-200 space-y-3 bg-white">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-bold text-gray-700 mb-1">
-                        URL obrázku (volitelné)
-                      </label>
-                      <input
-                        type="url"
-                        value={currentQuestion.imageUrl || ''}
-                        onChange={(e) =>
-                          updateCurrentQuestion((q) => ({
-                            ...q,
-                            imageUrl: e.target.value || undefined,
-                          }))
-                        }
-                        placeholder="https://..."
-                        className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs"
-                      />
-                    </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+                    <CermatImageUploader
+                      value={currentQuestion.imageUrl}
+                      scope="question"
+                      itemId={currentQuestion.id}
+                      label="Fotka / obrázek k úloze (volitelné)"
+                      onChange={(nextUrl) =>
+                        updateCurrentQuestion((q) => ({
+                          ...q,
+                          imageUrl: nextUrl,
+                        }))
+                      }
+                    />
                     <div>
                       <label className="block text-xs font-bold text-gray-700 mb-1">
                         Popisek obrázku

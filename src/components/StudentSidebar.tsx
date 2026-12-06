@@ -76,7 +76,8 @@ export default function StudentSidebar({ onNavigate, className }: StudentSidebar
       name: 'Testy',
       path: '/testy',
       icon: SurveyBlueIcon,
-      active: location.pathname.startsWith('/testy')
+      active: location.pathname.startsWith('/testy'),
+      locked: !(isPremium || isCourseUser || isTeacher),
     },
     {
       name: 'Materiály',

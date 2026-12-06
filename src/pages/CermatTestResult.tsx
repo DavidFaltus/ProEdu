@@ -14,10 +14,11 @@ import {
 } from '../components/common/CustomIcon';
 import { useAuth } from '../context/AuthContext';
 import {
-  loadCermatTestById,
+  fetchCermatTestDetail,
   loadLatestSubmittedAttempt,
   updateAttemptSelfAssessment,
 } from '../services/cermatTestService';
+import UnifiedPaywallModal from '../components/common/UnifiedPaywallModal';
 import { evaluateCermatTest } from '../utils/cermatEvaluator';
 import { openCermatTestPrintableSheet } from '../utils/cermatPrintExport';
 import { CermatQuestionRenderer } from '../components/cermat/CermatQuestionRenderer';
@@ -26,6 +27,8 @@ import type {
   CermatQuestionEvaluation,
   CermatSelfAssessment,
   CermatTest,
+  CermatTestAccessMeta,
+  CermatTestAccessStatus,
   CermatUserAttempt,
 } from '../types/cermat';
 import { cn } from '../lib/utils';
@@ -59,9 +62,22 @@ export default function CermatTestResult() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const attemptIdParam = searchParams.get('attemptId');
-  const { user, loading: authLoading } = useAuth();
+  const shareToken = searchParams.get('token')?.trim() || '';
+  const {
+    user,
+    loading: authLoading,
+    isPremium,
+    isCourseUser,
+    isTeacher,
+    openAuthModal,
+  } = useAuth();
 
   const [test, setTest] = useState<CermatTest | null>(null);
+  const [loadStatus, setLoadStatus] = useState<CermatTestAccessStatus>('ok');
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [accessMeta, setAccessMeta] = useState<CermatTestAccessMeta | null>(null);
+  const [isPaywallOpen, setIsPaywallOpen] = useState<boolean>(false);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const [attempt, setAttempt] = useState<CermatUserAttempt | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeFilter, setActiveFilter] = useState<ReviewFilter>('all');
@@ -132,17 +148,23 @@ export default function CermatTestResult() {
     async function loadData() {
       setLoading(true);
       try {
-        const resolvedTest = await loadCermatTestById(testId!, user?.uid);
+        const res = await fetchCermatTestDetail(testId!, {
+          uid: user?.uid,
+          shareToken,
+        });
         if (cancelled) return;
-        setTest(resolvedTest);
+        setTest(res.test);
+        setLoadStatus(res.status);
+        setAccessError(res.error ?? null);
+        setAccessMeta(res.testMeta ?? null);
 
-        if (!resolvedTest) {
+        if (!res.test) {
           setAttempt(null);
           return;
         }
 
         const loadedAttempt = await loadLatestSubmittedAttempt(
-          resolvedTest.id,
+          res.test.id,
           user?.uid,
           attemptIdParam
         );
@@ -152,6 +174,7 @@ export default function CermatTestResult() {
       } catch (err) {
         console.error('Chyba při načítání výsledků přijímačkového testu:', err);
         if (!cancelled) {
+          setLoadStatus('error');
           setAttempt(null);
         }
       } finally {
@@ -165,7 +188,7 @@ export default function CermatTestResult() {
     return () => {
       cancelled = true;
     };
-  }, [testId, attemptIdParam, authLoading, user?.uid]);
+  }, [testId, attemptIdParam, shareToken, authLoading, user?.uid, isPremium, isCourseUser, isTeacher, reloadTick]);
 
   const evaluatedResults = useMemo<Record<string, CermatQuestionEvaluation>>(() => {
     if (!test || !attempt) return {};
@@ -324,6 +347,119 @@ export default function CermatTestResult() {
     );
   }
 
+  const tokenSuffix = shareToken ? `&token=${encodeURIComponent(shareToken)}` : '';
+
+  if (!test && loadStatus === 'locked') {
+    return (
+      <div className="max-w-xl mx-auto py-16 px-4 text-center space-y-5">
+        <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200/80 flex items-center justify-center mx-auto text-amber-600">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="w-8 h-8"
+          >
+            <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+        </div>
+        <h1 className="text-3xl sm:text-4xl font-playful text-gray-700 tracking-tight leading-tight">
+          Test je součástí ProEducator Premium
+        </h1>
+        {accessMeta?.title && (
+          <p className="text-sm font-extrabold text-[#2B44B8] bg-[#EEF2FF] inline-block px-3.5 py-1.5 rounded-full">
+            {accessMeta.title}
+          </p>
+        )}
+        <p className="text-sm sm:text-base text-gray-600 font-medium">
+          {accessError ||
+            'Přijímačkové testy a jejich podrobné vyhodnocení jsou dostupné předplatitelům ProEducator Premium.'}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => setIsPaywallOpen(true)}
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F5C400] hover:bg-[#e7b900] text-[#1E1B18] border-b-4 border-[#C29B00] font-black text-sm shadow-xs transition-all cursor-pointer"
+          >
+            <span>Odemknout Premium</span>
+          </button>
+          <Link
+            to="/testy"
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 font-extrabold text-sm shadow-2xs transition-all"
+          >
+            <span aria-hidden="true">←</span>
+            <span>Zpět na rozcestník</span>
+          </Link>
+        </div>
+        <UnifiedPaywallModal
+          isOpen={isPaywallOpen}
+          onClose={() => setIsPaywallOpen(false)}
+          type="premium"
+          title="Odemkni přijímačkové testy CERMAT"
+          description="Získej plný přístup ke všem přijímačkovým testům v režimu zkoušky i tréninku, podrobným řešením a studijním materiálům."
+          onSuccess={() => {
+            setIsPaywallOpen(false);
+            setReloadTick((t) => t + 1);
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (!test && loadStatus === 'auth_required') {
+    return (
+      <div className="max-w-xl mx-auto py-16 px-4 text-center space-y-5">
+        <div className="w-16 h-16 rounded-2xl bg-[#EEF2FF] border border-[#C7D2FE] flex items-center justify-center mx-auto text-[#2B44B8]">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="w-8 h-8"
+          >
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+          </svg>
+        </div>
+        <h1 className="text-3xl sm:text-4xl font-playful text-gray-700 tracking-tight leading-tight">
+          Pro zobrazení výsledku se přihlas
+        </h1>
+        {accessMeta?.title && (
+          <p className="text-sm font-extrabold text-[#2B44B8] bg-[#EEF2FF] inline-block px-3.5 py-1.5 rounded-full">
+            {accessMeta.title}
+          </p>
+        )}
+        <p className="text-sm sm:text-base text-gray-600 font-medium">
+          {accessError ||
+            'Tento sdílený test vyžaduje přihlášení k tvému účtu (zdarma, bez nutnosti Premium).'}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => openAuthModal()}
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F5C400] hover:bg-[#e7b900] text-[#1E1B18] border-b-4 border-[#C29B00] font-black text-sm shadow-xs transition-all cursor-pointer"
+          >
+            <span>Přihlásit se / Registrovat</span>
+          </button>
+          <Link
+            to="/testy"
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 font-extrabold text-sm shadow-2xs transition-all"
+          >
+            <span aria-hidden="true">←</span>
+            <span>Zpět na rozcestník</span>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   if (!test) {
     return (
       <div className="max-w-xl mx-auto py-16 px-4 text-center space-y-5">
@@ -362,14 +498,14 @@ export default function CermatTestResult() {
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
           <Link
-            to={`/testy/${test.id}?mode=exam&fresh=1`}
+            to={`/testy/${test.id}?mode=exam&fresh=1${tokenSuffix}`}
             className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-[#F5C400] hover:bg-[#e7b900] text-[#1E1B18] border-b-4 border-[#C29B00] font-black text-sm shadow-xs transition-all"
           >
             <CalendarBlueIcon size={16} />
             <span>Spustit (Zkouška)</span>
           </Link>
           <Link
-            to={`/testy/${test.id}?mode=training&fresh=1`}
+            to={`/testy/${test.id}?mode=training&fresh=1${tokenSuffix}`}
             className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-white hover:bg-[#EEF2FF] text-[#2B44B8] border-2 border-[#2B44B8]/25 font-black text-sm shadow-2xs transition-all"
           >
             <BookCyanIcon size={16} />
@@ -580,7 +716,7 @@ export default function CermatTestResult() {
         {/* Action Buttons */}
         <div className="pt-2 border-t border-gray-100 flex flex-wrap items-center gap-3">
           <Link
-            to={`/testy/${test.id}?mode=exam&fresh=1`}
+            to={`/testy/${test.id}?mode=exam&fresh=1${tokenSuffix}`}
             className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-[#F5C400] hover:bg-[#e7b900] text-[#1E1B18] border-b-4 border-[#C29B00] font-black text-sm shadow-xs transition-all"
           >
             <span aria-hidden="true" className="text-base leading-none">
@@ -590,7 +726,7 @@ export default function CermatTestResult() {
           </Link>
 
           <Link
-            to={`/testy/${test.id}?mode=training&fresh=1`}
+            to={`/testy/${test.id}?mode=training&fresh=1${tokenSuffix}`}
             className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-white hover:bg-[#EEF2FF] text-[#2B44B8] border-2 border-[#2B44B8]/25 hover:border-[#2B44B8]/50 font-black text-sm shadow-2xs transition-all"
           >
             <BookCyanIcon size={16} />

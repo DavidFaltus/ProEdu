@@ -9,6 +9,10 @@ import {
 } from '../src/utils/cermatExcel';
 import { writeExcelWorkbookBuffer } from '../src/utils/excelWorkbook';
 import {
+  MAX_CERMAT_IMAGE_BYTES,
+  validateCermatImageFile,
+} from '../src/services/cermatTestService';
+import {
   buildCermatTestPrintableHtml,
   buildGeometryPrintableHtml,
 } from '../src/utils/cermatPrintExport';
@@ -132,5 +136,60 @@ test('UI contracts: no unwanted print/seed/JSON buttons and training-only collap
   assert.ok(
     rendererSrc.includes("mode === 'training'") && rendererSrc.includes('Zobrazit nápovědu'),
     'CermatQuestionRenderer must gate hint behind training mode toggle button'
+  );
+  assert.ok(
+    hubSrc.includes("useState<CermatTestMode>('training')"),
+    'CermatTestsHub must default to training mode'
+  );
+  assert.ok(
+    runnerSrc.includes("searchParams.get('mode') === 'exam' ? 'exam' : 'training'"),
+    'CermatTestRunner must default to training mode when mode param is omitted'
+  );
+
+  // Direct photo upload replaces manual image URL inputs in CERMAT editors
+  const qEditorSrc = fs.readFileSync(
+    path.join(root, 'src/components/admin/cermat/CermatQuestionEditor.tsx'),
+    'utf8'
+  );
+  const ctxEditorSrc = fs.readFileSync(
+    path.join(root, 'src/components/admin/cermat/CermatContextEditor.tsx'),
+    'utf8'
+  );
+  assert.equal(qEditorSrc.includes('URL obrázku'), false, 'CermatQuestionEditor must not show URL obrázku input');
+  assert.equal(qEditorSrc.includes('type="url"'), false, 'CermatQuestionEditor must not render type="url"');
+  assert.ok(qEditorSrc.includes('<CermatImageUploader'), 'CermatQuestionEditor must use CermatImageUploader');
+
+  assert.equal(ctxEditorSrc.includes('URL obrázku'), false, 'CermatContextEditor must not show URL obrázku input');
+  assert.equal(ctxEditorSrc.includes('type="url"'), false, 'CermatContextEditor must not render type="url"');
+  assert.ok(ctxEditorSrc.includes('<CermatImageUploader'), 'CermatContextEditor must use CermatImageUploader');
+
+  // Notebook draft layout: no time string, top-right restart icon + tooltip, dual mode buttons
+  const notebookSrc = fs.readFileSync(
+    path.join(root, 'src/components/cermat/CermatTestNotebook.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    notebookSrc.includes('Rozpracováno ({resolvedDraftAnsweredCount} z {totalQuestionCount})'),
+    'CermatTestNotebook must display Rozpracováno (X z Y) without time'
+  );
+  assert.equal(notebookSrc.includes("draft.mode === 'exam' ? 'zbývá' : 'čas'"), false, 'CermatTestNotebook must not show remaining/elapsed time');
+  assert.equal(notebookSrc.includes('Smazat rozpracovaný pokus'), false, 'CermatTestNotebook must not render discard × button');
+  assert.ok(notebookSrc.includes('role="tooltip"') && notebookSrc.includes('Začít znovu'), 'CermatTestNotebook must render hover tooltip Začít znovu');
+  assert.ok(notebookSrc.includes('Pokračovat v tréninku') && notebookSrc.includes('Pokračovat ve zkoušce'), 'CermatTestNotebook must render mode-specific continue buttons');
+});
+
+test('validateCermatImageFile enforces safe raster MIME whitelist and 10 MB limit', () => {
+  assert.equal(validateCermatImageFile({ type: 'image/png', size: 120_000, name: 'graf.png' }).ok, true);
+  assert.equal(validateCermatImageFile({ type: 'image/jpeg', size: 250_000, name: 'fotka.jpg' }).ok, true);
+  assert.equal(validateCermatImageFile({ type: 'image/webp', size: 80_000, name: 'schema.webp' }).ok, true);
+  assert.equal(validateCermatImageFile({ type: 'image/gif', size: 50_000, name: 'anim.gif' }).ok, true);
+
+  // Reject SVG (XSS), PDF, empty, and oversized files
+  assert.equal(validateCermatImageFile({ type: 'image/svg+xml', size: 2048, name: 'xss.svg' }).ok, false);
+  assert.equal(validateCermatImageFile({ type: 'application/pdf', size: 2048, name: 'test.pdf' }).ok, false);
+  assert.equal(validateCermatImageFile({ type: 'image/png', size: 0, name: 'empty.png' }).ok, false);
+  assert.equal(
+    validateCermatImageFile({ type: 'image/jpeg', size: MAX_CERMAT_IMAGE_BYTES + 1, name: 'huge.jpg' }).ok,
+    false
   );
 });

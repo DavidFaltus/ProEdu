@@ -244,11 +244,36 @@ export interface CermatTest {
   description: string;
   isPublic: boolean;
   isHidden?: boolean;
+  /** Test přístupný výhradně přes tajný odkaz (nezobrazuje se v katalogu /testy). */
+  isLinkOnly?: boolean;
+  /** Náhodný tajný token pro sdílený odkaz (vidí pouze učitel v administraci). */
+  shareToken?: string;
+  /** Klientský příznak z katalogového API: uživatel nemá Premium přístup k otevření testu. */
+  locked?: boolean;
+  /** Počet úloh v testu vrácený v zamčeném náhledu (kde je pole questions záměrně prázdné). */
+  questionCount?: number;
   parentContexts: CermatParentContext[];
   questions: CermatQuestion[];
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export type CermatTestAccessStatus = 'ok' | 'locked' | 'auth_required' | 'not_found' | 'error';
+
+export interface CermatTestAccessMeta {
+  id: string;
+  title: string;
+  subject: CermatSubject;
+  year: number;
+  termLabel: string;
+}
+
+export interface CermatTestLoadResult {
+  test: CermatTest | null;
+  status: CermatTestAccessStatus;
+  error?: string;
+  testMeta?: CermatTestAccessMeta;
 }
 
 export interface CermatSingleChoiceAnswer {

@@ -9,39 +9,41 @@ import {
   SurveyBlueIcon,
 } from '../components/common/CustomIcon';
 import { CermatTestShelf, CermatTestShelfSkeleton } from '../components/cermat/CermatTestShelf';
+import UnifiedPaywallModal from '../components/common/UnifiedPaywallModal';
 import { useAuth } from '../context/AuthContext';
 import { CERMAT_TESTS } from '../data/cermatTests';
 import {
   CermatTestBestScore,
-  clearDraftAttempt,
-  getActiveDraftAttempt,
+  CermatTestDraftsByMode,
+  getActiveDraftsByMode,
   loadBestScoresByTest,
   loadUserTestCatalog,
 } from '../services/cermatTestService';
-import type { CermatSubject, CermatTest, CermatTestMode, CermatUserAttempt } from '../types/cermat';
+import type { CermatSubject, CermatTest, CermatTestMode } from '../types/cermat';
 import { cn } from '../lib/utils';
-import { toast } from 'sonner';
 
 type SubjectFilter = 'all' | CermatSubject;
 
 export default function CermatTestsHub() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, isPremium, isCourseUser, isTeacher } = useAuth();
+  const hasTestsAccess = isPremium || isCourseUser || isTeacher;
   const navigate = useNavigate();
 
   const [tests, setTests] = useState<CermatTest[]>([]);
   const [bestScores, setBestScores] = useState<Record<string, CermatTestBestScore>>({});
-  const [draftsByTest, setDraftsByTest] = useState<Record<string, CermatUserAttempt | null>>({});
-  const [selectedMode, setSelectedMode] = useState<CermatTestMode>('exam');
+  const [draftsByTest, setDraftsByTest] = useState<Record<string, CermatTestDraftsByMode>>({});
+  const [selectedMode, setSelectedMode] = useState<CermatTestMode>('training');
   const [selectedSubject, setSelectedSubject] = useState<SubjectFilter>('all');
   const [selectedTerm, setSelectedTerm] = useState<string>('all');
   const [loadingCatalog, setLoadingCatalog] = useState<boolean>(true);
+  const [isPaywallOpen, setIsPaywallOpen] = useState<boolean>(false);
+  const [reloadTick, setReloadTick] = useState<number>(0);
 
   const refreshDrafts = useCallback(
     (catalog: CermatTest[], uid?: string | null) => {
-      const next: Record<string, CermatUserAttempt | null> = {};
+      const next: Record<string, CermatTestDraftsByMode> = {};
       for (const test of catalog) {
-        const draft = getActiveDraftAttempt(test.id, uid);
-        next[test.id] = draft && draft.status === 'in_progress' ? draft : null;
+        next[test.id] = getActiveDraftsByMode(test.id, uid);
       }
       setDraftsByTest(next);
     },
@@ -56,18 +58,38 @@ export default function CermatTestsHub() {
       setLoadingCatalog(true);
       try {
         const [catalog, scores] = await Promise.all([
-          loadUserTestCatalog(user?.uid),
-          loadBestScoresByTest(user?.uid),
+          loadUserTestCatalog(user?.uid, { hasPaidAccess: hasTestsAccess }),
+          hasTestsAccess
+            ? loadBestScoresByTest(user?.uid)
+            : Promise.resolve<Record<string, CermatTestBestScore>>({}),
         ]);
         if (cancelled) return;
         setTests(catalog);
         setBestScores(scores);
-        refreshDrafts(catalog, user?.uid);
+        if (hasTestsAccess) {
+          refreshDrafts(catalog, user?.uid);
+        } else {
+          setDraftsByTest({});
+        }
       } catch (err) {
         console.warn('Nepodařilo se načíst přehled přijímačkových testů:', err);
         if (!cancelled) {
-          setTests(CERMAT_TESTS);
-          refreshDrafts(CERMAT_TESTS, user?.uid);
+          const fallbackCatalog = hasTestsAccess
+            ? CERMAT_TESTS
+            : CERMAT_TESTS.filter((t) => t.isPublic && !t.isHidden && !t.isLinkOnly).map((t) => ({
+                ...t,
+                questions: [],
+                parentContexts: [],
+                questionCount: t.questions.length || t.officialQuestionCount,
+                locked: true,
+              }));
+          setTests(fallbackCatalog);
+          setBestScores({});
+          if (hasTestsAccess) {
+            refreshDrafts(fallbackCatalog, user?.uid);
+          } else {
+            setDraftsByTest({});
+          }
         }
       } finally {
         if (!cancelled) {
@@ -80,7 +102,7 @@ export default function CermatTestsHub() {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, user?.uid, refreshDrafts]);
+  }, [authLoading, user?.uid, hasTestsAccess, reloadTick, refreshDrafts]);
 
   const availableTerms = useMemo(() => {
     const termSet = new Set<string>();
@@ -120,31 +142,33 @@ export default function CermatTestsHub() {
   );
 
   const activeDraftsCount = useMemo(
-    () => tests.filter((t) => Boolean(draftsByTest[t.id])).length,
+    () =>
+      tests.filter((t) =>
+        Boolean(draftsByTest[t.id]?.training || draftsByTest[t.id]?.exam)
+      ).length,
     [tests, draftsByTest]
   );
 
   const handleStartTest = useCallback(
     (test: CermatTest, mode: CermatTestMode, options?: { fresh?: boolean }) => {
+      if (!hasTestsAccess || test.locked) {
+        setIsPaywallOpen(true);
+        return;
+      }
       navigate(`/testy/${test.id}?mode=${mode}${options?.fresh ? '&fresh=1' : ''}`);
     },
-    [navigate]
+    [hasTestsAccess, navigate]
   );
+
+  const handleUnlockRequest = useCallback(() => {
+    setIsPaywallOpen(true);
+  }, []);
 
   const handleViewResult = useCallback(
     (test: CermatTest, attemptId: string) => {
       navigate(`/testy/${test.id}/vysledek?attemptId=${encodeURIComponent(attemptId)}`);
     },
     [navigate]
-  );
-
-  const handleDiscardDraft = useCallback(
-    (test: CermatTest) => {
-      clearDraftAttempt(test.id, user?.uid);
-      setDraftsByTest((prev) => ({ ...prev, [test.id]: null }));
-      toast.success('Rozpracovaný test byl vymazán.');
-    },
-    [user?.uid]
   );
 
   const showPlaceholders = selectedTerm === 'all';
@@ -185,19 +209,51 @@ export default function CermatTestsHub() {
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl border border-gray-200/80 px-4 py-2.5 shadow-2xs flex items-center gap-2.5 text-left">
-            <div className="w-9 h-9 rounded-xl bg-amber-50 flex items-center justify-center">
-              <StarYellowIcon size={20} />
-            </div>
-            <div>
-              <div className="text-[11px] font-bold text-gray-500 uppercase tracking-wide">Dokončeno</div>
-              <div className="text-base font-black text-[#1E1B18] leading-tight">
-                {isLoading ? '–' : `${completedCount} / ${tests.length}`}
+          {hasTestsAccess ? (
+            <div className="bg-white rounded-2xl border border-gray-200/80 px-4 py-2.5 shadow-2xs flex items-center gap-2.5 text-left">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 flex items-center justify-center">
+                <StarYellowIcon size={20} />
+              </div>
+              <div>
+                <div className="text-[11px] font-bold text-gray-500 uppercase tracking-wide">Dokončeno</div>
+                <div className="text-base font-black text-[#1E1B18] leading-tight">
+                  {isLoading ? '–' : `${completedCount} / ${tests.length}`}
+                </div>
               </div>
             </div>
-          </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleUnlockRequest}
+              className="bg-gradient-to-r from-[#F5C400] to-amber-400 hover:from-[#e5b800] hover:to-amber-500 rounded-2xl border border-[#D9AE00]/60 px-4 py-2.5 shadow-xs hover:shadow-md flex items-center gap-2.5 text-left transition-all cursor-pointer"
+            >
+              <div className="w-9 h-9 rounded-xl bg-white/70 flex items-center justify-center text-[#1E1B18]">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="w-4 h-4"
+                >
+                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+              </div>
+              <div>
+                <div className="text-[11px] font-extrabold text-[#1E1B18]/75 uppercase tracking-wide">
+                  ProEducator Premium
+                </div>
+                <div className="text-sm font-black text-[#1E1B18] leading-tight">
+                  Odemknout všechny testy
+                </div>
+              </div>
+            </button>
+          )}
 
-          {!isLoading && activeDraftsCount > 0 && (
+          {hasTestsAccess && !isLoading && activeDraftsCount > 0 && (
             <div className="bg-amber-50 rounded-2xl border border-amber-200 px-4 py-2.5 shadow-2xs flex items-center gap-2.5 text-left">
               <div className="w-9 h-9 rounded-xl bg-[#F5C400]/30 flex items-center justify-center">
                 <StreakYellowIcon size={20} />
@@ -217,6 +273,64 @@ export default function CermatTestsHub() {
         aria-label="Výběr režimu testu"
         className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4"
       >
+        <button
+          type="button"
+          aria-pressed={selectedMode === 'training'}
+          onClick={() => setSelectedMode('training')}
+          className={cn(
+            'group cursor-pointer rounded-2xl sm:rounded-3xl p-4 sm:p-5 border text-left transition-all duration-300 md:hover:-translate-y-0.5 relative overflow-hidden flex items-center gap-3.5 sm:gap-5 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500',
+            selectedMode === 'training'
+              ? 'border-transparent bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-lg sm:shadow-xl shadow-teal-900/15 ring-2 sm:ring-4 ring-emerald-500/25 ring-offset-1 sm:ring-offset-2'
+              : 'bg-white border-gray-200/80 hover:border-emerald-500 shadow-sm hover:shadow-xl'
+          )}
+        >
+          <div
+            className={cn(
+              'w-11 h-11 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl flex items-center justify-center shrink-0 shadow-sm transition-transform duration-300 group-hover:scale-105',
+              selectedMode === 'training'
+                ? 'bg-white/20 text-white'
+                : 'bg-gray-100 text-gray-700'
+            )}
+          >
+            {selectedMode === 'training' ? (
+              <BookWhiteIcon className="w-6 h-6 sm:w-8 sm:h-8" />
+            ) : (
+              <BookCyanIcon className="w-6 h-6 sm:w-8 sm:h-8" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={cn(
+                  'text-base sm:text-xl font-sans font-black tracking-tight transition-colors duration-300',
+                  selectedMode === 'training'
+                    ? 'text-white'
+                    : 'text-[#1E1B18] group-hover:text-emerald-600'
+                )}
+              >
+                Tréninkový režim
+              </span>
+              {selectedMode === 'training' && (
+                <span className="inline-flex text-[11px] font-black uppercase tracking-wider bg-white/25 px-2.5 py-1 rounded-full text-white shrink-0">
+                  Vybráno
+                </span>
+              )}
+            </div>
+            <p
+              className={cn(
+                'text-xs sm:text-sm font-medium mt-1 leading-snug',
+                selectedMode === 'training' ? 'text-white/95' : 'text-gray-500'
+              )}
+            >
+              Bez časového tlaku. Každou úlohu si můžeš kdykoli zkontrolovat tlačítkem{' '}
+              <strong className={selectedMode === 'training' ? 'text-white font-extrabold' : 'text-[#1E1B18]'}>
+                Zkontrolovat
+              </strong>{' '}
+              a hned si projít postup řešení.
+            </p>
+          </div>
+        </button>
+
         <button
           type="button"
           aria-pressed={selectedMode === 'exam'}
@@ -277,64 +391,6 @@ export default function CermatTestsHub() {
             >
               Skutečný odpočet času (60 min ČJ / 70 min MA), automatické průběžné ukládání a kompletní výsledková
               listina po odevzdání.
-            </p>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          aria-pressed={selectedMode === 'training'}
-          onClick={() => setSelectedMode('training')}
-          className={cn(
-            'group cursor-pointer rounded-2xl sm:rounded-3xl p-4 sm:p-5 border text-left transition-all duration-300 md:hover:-translate-y-0.5 relative overflow-hidden flex items-center gap-3.5 sm:gap-5 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500',
-            selectedMode === 'training'
-              ? 'border-transparent bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-lg sm:shadow-xl shadow-teal-900/15 ring-2 sm:ring-4 ring-emerald-500/25 ring-offset-1 sm:ring-offset-2'
-              : 'bg-white border-gray-200/80 hover:border-emerald-500 shadow-sm hover:shadow-xl'
-          )}
-        >
-          <div
-            className={cn(
-              'w-11 h-11 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl flex items-center justify-center shrink-0 shadow-sm transition-transform duration-300 group-hover:scale-105',
-              selectedMode === 'training'
-                ? 'bg-white/20 text-white'
-                : 'bg-gray-100 text-gray-700'
-            )}
-          >
-            {selectedMode === 'training' ? (
-              <BookWhiteIcon className="w-6 h-6 sm:w-8 sm:h-8" />
-            ) : (
-              <BookCyanIcon className="w-6 h-6 sm:w-8 sm:h-8" />
-            )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <span
-                className={cn(
-                  'text-base sm:text-xl font-sans font-black tracking-tight transition-colors duration-300',
-                  selectedMode === 'training'
-                    ? 'text-white'
-                    : 'text-[#1E1B18] group-hover:text-emerald-600'
-                )}
-              >
-                Tréninkový režim
-              </span>
-              {selectedMode === 'training' && (
-                <span className="inline-flex text-[11px] font-black uppercase tracking-wider bg-white/25 px-2.5 py-1 rounded-full text-white shrink-0">
-                  Vybráno
-                </span>
-              )}
-            </div>
-            <p
-              className={cn(
-                'text-xs sm:text-sm font-medium mt-1 leading-snug',
-                selectedMode === 'training' ? 'text-white/95' : 'text-gray-500'
-              )}
-            >
-              Bez časového tlaku. Každou úlohu si můžeš kdykoli zkontrolovat tlačítkem{' '}
-              <strong className={selectedMode === 'training' ? 'text-white font-extrabold' : 'text-[#1E1B18]'}>
-                Zkontrolovat
-              </strong>{' '}
-              a hned si projít postup řešení.
             </p>
           </div>
         </button>
@@ -446,9 +502,10 @@ export default function CermatTestsHub() {
               bestScores={bestScores}
               draftsByTest={draftsByTest}
               showPlaceholders={showPlaceholders}
+              isLocked={!hasTestsAccess}
               onStart={handleStartTest}
+              onUnlock={handleUnlockRequest}
               onViewResult={handleViewResult}
-              onDiscardDraft={handleDiscardDraft}
             />
           )}
           {showCjShelf && (
@@ -459,13 +516,26 @@ export default function CermatTestsHub() {
               bestScores={bestScores}
               draftsByTest={draftsByTest}
               showPlaceholders={showPlaceholders}
+              isLocked={!hasTestsAccess}
               onStart={handleStartTest}
+              onUnlock={handleUnlockRequest}
               onViewResult={handleViewResult}
-              onDiscardDraft={handleDiscardDraft}
             />
           )}
         </section>
       )}
+
+      <UnifiedPaywallModal
+        isOpen={isPaywallOpen}
+        onClose={() => setIsPaywallOpen(false)}
+        type="premium"
+        title="Odemkni přijímačkové testy CERMAT"
+        description="Získej plný přístup ke všem přijímačkovým testům v režimu zkoušky i tréninku, podrobným řešením a studijním materiálům."
+        onSuccess={() => {
+          setIsPaywallOpen(false);
+          setReloadTick((t) => t + 1);
+        }}
+      />
     </div>
   );
 }
