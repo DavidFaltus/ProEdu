@@ -780,7 +780,17 @@ export default function UnifiedPaywallModal({
                       className="mt-0.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                     />
                     <span className="text-[#0F2942] text-xs leading-normal">
-                      <strong>Souhlasím se zřízením opakované platby (předplatného)</strong> ve výši 99 Kč měsíčně. Platba se automaticky obnovuje každých 30 dní. Předplatné lze kdykoliv bezplatně ukončit v nastavení účtu. *
+                      <strong>Souhlasím se zřízením opakované platby (předplatného)</strong> ve výši 99 Kč měsíčně v souladu s{' '}
+                      <Link
+                        to="/pravidla-opakovanych-plateb"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={e => e.stopPropagation()}
+                        className="text-blue-700 underline font-bold"
+                      >
+                        Pravidly opakovaných plateb
+                      </Link>
+                      . Platba se automaticky obnovuje každých 30 dní. Předplatné lze kdykoliv bezplatně ukončit v nastavení účtu. *
                     </span>
                   </label>
 

@@ -1,7 +1,7 @@
 import { collection, getDocs, query, where, orderBy, limit } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { PracticeSubtopic } from '../types';
-import { fetchPracticeCatalog } from './practiceService';
+import { fetchPracticeCatalog, isGuestDemoSubtopic } from './practiceService';
 
 export interface RecommendedPracticeItem {
   subtopicId: string;
@@ -267,10 +267,11 @@ export async function getPersonalizedRecommendations(
 
       // Případ 3: Zcela nové téma, které student ještě neprocvičoval
       if (!stats || stats.attemptsCount === 0) {
+        const isGuestDemoBoost = !userId && isGuestDemoSubtopic(subtopic.id, catalog) ? 1000 : 0;
         return {
           subtopic,
           subject,
-          priorityScore: 65 - (subtopic.order ?? 0) * 0.1,
+          priorityScore: 65 + isGuestDemoBoost - (subtopic.order ?? 0) * 0.1,
           badge: {
             text: 'Nové téma',
             variant: 'info'

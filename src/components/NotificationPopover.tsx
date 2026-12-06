@@ -21,6 +21,7 @@ import {
 import { cn } from '../lib/utils';
 import { AppNotification, NotificationType } from '../hooks/useNotifications';
 import { sanitizeSafeUrl } from '../utils/urlSecurity';
+import { MathRenderer } from './common/MathRenderer';
 import { format, isToday, isYesterday } from 'date-fns';
 import { cs } from 'date-fns/locale';
 
@@ -391,9 +392,9 @@ export default function NotificationPopover({
                     {item.title}
                   </h5>
 
-                  <p className="text-xs text-gray-500 mt-1 line-clamp-2 leading-relaxed">
-                    {item.description}
-                  </p>
+                  <div className="text-xs text-gray-500 mt-1 line-clamp-2 leading-relaxed">
+                    <MathRenderer content={item.description} inline />
+                  </div>
                 </div>
 
                 {/* Right indicator arrow */}

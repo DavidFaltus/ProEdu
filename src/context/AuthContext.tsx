@@ -201,7 +201,12 @@ const clearSessionStorageKeys = () => {
       const keysToDelete: string[] = [];
       for (let i = 0; i < store.length; i++) {
         const key = store.key(i);
-        if (key && key.startsWith('proedu_') && key !== 'proedu_guest_monetization') {
+        const isGuestCermatKey =
+          key !== null &&
+          (key.startsWith('proedu_cermat_draft_guest_') ||
+            key.startsWith('proedu_cermat_latest_guest_') ||
+            key === 'proedu_cermat_history_guest');
+        if (key && key.startsWith('proedu_') && key !== 'proedu_guest_monetization' && !isGuestCermatKey) {
           keysToDelete.push(key);
         }
       }

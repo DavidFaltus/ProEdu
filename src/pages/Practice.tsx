@@ -12,7 +12,7 @@ import {
   Dialog, DialogContent, DialogTitle, DialogDescription 
 } from '../components/ui/dialog';
 import { 
-  fetchPracticeCatalog, getUserActivePracticeSessions,
+  fetchPracticeCatalog, getUserActivePracticeSessions, isGuestDemoSubtopic,
   PREDEFINED_SUBJECTS 
 } from '../services/practiceService';
 import { PracticeTopic, PracticeSubtopic, TodoItem } from '../types';
@@ -44,6 +44,7 @@ export default function Practice() {
   const [topics, setTopics] = useState<PracticeTopic[]>([]);
   const [subtopics, setSubtopics] = useState<PracticeSubtopic[]>([]);
   const [firstDemoSubtopicId, setFirstDemoSubtopicId] = useState<string | null>(null);
+  const [demoSubtopicIds, setDemoSubtopicIds] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [selectedSubtopicForStudy, setSelectedSubtopicForStudy] = useState<PracticeSubtopic | null>(null);
@@ -141,6 +142,7 @@ export default function Practice() {
       setTopics(catalog.topics);
       setSubtopics(catalog.subtopics);
       setFirstDemoSubtopicId(catalog.firstDemoSubtopicId);
+      setDemoSubtopicIds(Array.isArray(catalog.demoSubtopicIds) ? catalog.demoSubtopicIds : []);
     } catch (err) {
       console.error('Failed to load practice content:', err);
     } finally {
@@ -409,7 +411,10 @@ export default function Practice() {
                         ) : (
                           <div className="grid gap-3.5">
                             {topicSubtopics.map((subtopic) => {
-                              const isFirstDemo = Boolean(firstVisibleSubtopicId && subtopic.id === firstVisibleSubtopicId);
+                              const hasBackendDemoCatalog = demoSubtopicIds.length > 0 || Boolean(firstDemoSubtopicId);
+                              const isFirstDemo = hasBackendDemoCatalog
+                                ? isGuestDemoSubtopic(subtopic.id, { firstDemoSubtopicId, demoSubtopicIds })
+                                : Boolean(firstVisibleSubtopicId && subtopic.id === firstVisibleSubtopicId);
                               const isLockedForGuest = !user && !isFirstDemo;
                               const isStudyLocked = !hasStudyAccess;
                               const subtopicActive = activeSessions[subtopic.id];

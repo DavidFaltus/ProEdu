@@ -474,3 +474,82 @@ test('SEC-15 & SEC-32: removes @google/genai, caches catalogs/courses/questions,
   assert.ok(updateRoute.includes('await processMaterialInBackground(id,'), 'PUT /api/materials/:id must await processMaterialInBackground before responding');
   assert.ok(!updateRoute.includes('res.status(202)'), 'PUT /api/materials/:id must not return post-202 fire-and-forget response');
 });
+
+// =========================================================================
+// Practice Statistics Reliability: Course-Enrolled Unlimited Access, Todo dueDate, Cleanup
+// =========================================================================
+
+test('Course-enrolled students (any role with non-empty enrolledCourseIds) get unlimited practice access, todo dueDate matching, and tests cleanup', () => {
+  const effectiveStateSlice = extractBetween(
+    serverCode,
+    'function computeEffectiveUserState(',
+    'function hasUnlimitedPracticeAccess('
+  );
+  assert.ok(
+    effectiveStateSlice.includes("isPremium: role === 'premium' || enrolledCourseIds.length > 0 || role === 'teacher'"),
+    'computeEffectiveUserState must grant isPremium when enrolledCourseIds is non-empty regardless of free/student role'
+  );
+
+  const unlimitedHelperSlice = extractBetween(
+    serverCode,
+    'function hasUnlimitedPracticeAccess(',
+    'async function syncCustomClaimsIfNeeded('
+  );
+  assert.ok(
+    unlimitedHelperSlice.includes('reqUser.enrolledCourseIds') &&
+      unlimitedHelperSlice.includes('computeEffectiveUserState(userData).isPremium'),
+    'hasUnlimitedPracticeAccess must inspect both reqUser.enrolledCourseIds and authoritative Firestore userData'
+  );
+
+  const paidHelperSlice = extractBetween(
+    serverCode,
+    'function isUserPaidOrTeacher(',
+    'async function getCourseExemptMaterialIds('
+  );
+  assert.ok(
+    paidHelperSlice.includes('Array.isArray(user.enrolledCourseIds)') &&
+      paidHelperSlice.includes('user.enrolledCourseIds.length > 0') &&
+      !paidHelperSlice.includes("user.role === 'course' &&"),
+    'isUserPaidOrTeacher must treat any non-empty enrolledCourseIds user as paid (unified with frontend)'
+  );
+
+  const quotaSlice = extractBetween(
+    serverCode,
+    'async function deductPracticeCheckQuota(',
+    'function evaluateQuestionAnswerServer('
+  );
+  assert.ok(
+    quotaSlice.includes('hasUnlimitedPracticeAccess(req.user)') &&
+      quotaSlice.includes('hasUnlimitedPracticeAccess(req.user, userData)'),
+    'deductPracticeCheckQuota must check hasUnlimitedPracticeAccess both before and inside the Firestore transaction'
+  );
+
+  const finishSlice = extractBetween(
+    serverCode,
+    "app.post('/api/practice/finish'",
+    "app.get('/api/inquiries/question/:questionId'"
+  );
+  assert.ok(
+    finishSlice.includes('hasUnlimitedPracticeAccess(req.user)') &&
+      finishSlice.includes('hasUnlimitedPracticeAccess(req.user, freshUserSnap.data() || {})'),
+    'POST /api/practice/finish must treat course-enrolled users as unlimited even if role is free/student'
+  );
+  assert.ok(
+    finishSlice.includes('todo?.dueDate ?? todo?.date'),
+    'POST /api/practice/finish must support both dueDate and date when auto-completing practice todos'
+  );
+
+  const cleanupSlice = extractBetween(
+    serverCode,
+    'async function cleanupStudentDataServer(',
+    "app.delete('/api/students/:studentId'"
+  );
+  assert.ok(
+    cleanupSlice.includes("db.collection('tests').where('studentId', '==', uid)"),
+    'cleanupStudentDataServer must delete orphaned student tests docs'
+  );
+  assert.ok(
+    cleanupSlice.includes("db.collection('activePracticeSessions').where('studentId', '==', uid)"),
+    'cleanupStudentDataServer must delete student activePracticeSessions docs'
+  );
+});

@@ -795,15 +795,15 @@ service cloud.firestore {
         isNonEmptyString(data.get('subtopicId', ''), 128) &&
         isOptionalString(data, 'topicId', 128) &&
         isOptionalString(data, 'subjectId', 128) &&
-        data.questionIds is list && data.questionIds.size() <= 100 &&
-        data.currentIndex is number && data.currentIndex >= 0 && data.currentIndex <= 100 &&
-        data.answeredCount is number && data.answeredCount >= 0 && data.answeredCount <= 100 &&
-        data.totalCount is number && data.totalCount >= 0 && data.totalCount <= 100 &&
-        data.answersMap is map && data.answersMap.size() <= 100 &&
-        (!('openInputs' in data) || (data.openInputs is map && data.openInputs.size() <= 100)) &&
-        (!('showHintMap' in data) || (data.showHintMap is map && data.showHintMap.size() <= 100)) &&
+        data.questionIds is list && data.questionIds.size() <= 500 &&
+        data.currentIndex is number && data.currentIndex >= 0 && data.currentIndex <= 500 &&
+        data.answeredCount is number && data.answeredCount >= 0 && data.answeredCount <= 500 &&
+        data.totalCount is number && data.totalCount >= 0 && data.totalCount <= 500 &&
+        data.answersMap is map && data.answersMap.size() <= 500 &&
+        (!('openInputs' in data) || (data.openInputs is map && data.openInputs.size() <= 500)) &&
+        (!('showHintMap' in data) || (data.showHintMap is map && data.showHintMap.size() <= 500)) &&
         (!('bookmarkedIndices' in data) ||
-          (data.bookmarkedIndices is list && data.bookmarkedIndices.size() <= 100)) &&
+          (data.bookmarkedIndices is list && data.bookmarkedIndices.size() <= 500)) &&
         isOptionalTimestampOrString(data, 'updatedAt') &&
         isOptionalTimestampOrString(data, 'createdAt');
     }
@@ -833,11 +833,25 @@ service cloud.firestore {
         isOptionalTimestampOrString(data, 'updatedAt');
     }
 
+    function isValidInquiryMessage(msg) {
+      return msg is map &&
+        msg.keys().hasOnly(['id', 'senderId', 'senderRole', 'senderName', 'text', 'createdAt']) &&
+        isNonEmptyString(msg.get('id', ''), 64) &&
+        isNonEmptyString(msg.get('senderId', ''), 128) &&
+        ('senderRole' in msg && msg.senderRole in ['student', 'teacher']) &&
+        isOptionalString(msg, 'senderName', 128) &&
+        isNonEmptyString(msg.get('text', ''), 2000) &&
+        ('createdAt' in msg && isTimestampOrString(msg.createdAt));
+    }
+
     function isValidQuestionInquiry(data) {
       return data.keys().hasOnly([
           'studentId', 'studentName', 'questionId', 'questionText', 'topic',
-          'comment', 'status', 'isReadByStudent', 'senderRole', 'reply',
-          'teacherReply', 'repliedAt', 'repliedBy', 'repliedByName',
+          'subtopicId', 'topicId', 'subjectId',
+          'comment', 'status', 'isReadByStudent', 'isReadByTeacher', 'senderRole',
+          'reply', 'teacherReply', 'repliedAt', 'repliedBy', 'repliedByName',
+          'messages', 'schemaVersion', 'lastMessageAt', 'lastMessageBy',
+          'lastMessageSenderRole',
           'createdAt', 'updatedAt'
         ]) &&
         isNonEmptyString(data.get('studentId', ''), 128) &&
@@ -845,17 +859,102 @@ service cloud.firestore {
         isOptionalString(data, 'questionId', 128) &&
         isOptionalString(data, 'questionText', 5000) &&
         isOptionalString(data, 'topic', 256) &&
+        isOptionalString(data, 'subtopicId', 128) &&
+        isOptionalString(data, 'topicId', 128) &&
+        isOptionalString(data, 'subjectId', 128) &&
         isNonEmptyString(data.get('comment', ''), 2000) &&
         data.status in ['pending', 'answered'] &&
         isOptionalBool(data, 'isReadByStudent') &&
+        isOptionalBool(data, 'isReadByTeacher') &&
         (data.get('senderRole', null) == null || data.senderRole in ['student', 'teacher']) &&
         isOptionalString(data, 'reply', 5000) &&
         isOptionalString(data, 'teacherReply', 5000) &&
         isOptionalTimestampOrString(data, 'repliedAt') &&
         isOptionalString(data, 'repliedBy', 128) &&
         isOptionalString(data, 'repliedByName', 128) &&
+        (data.get('messages', null) == null || (
+          data.messages is list &&
+          data.messages.size() <= 50 &&
+          (data.messages.size() == 0 || isValidInquiryMessage(data.messages[data.messages.size() - 1]))
+        )) &&
+        (data.get('schemaVersion', null) == null || data.schemaVersion == 2) &&
+        isOptionalTimestampOrString(data, 'lastMessageAt') &&
+        isOptionalString(data, 'lastMessageBy', 128) &&
+        (data.get('lastMessageSenderRole', null) == null ||
+          data.lastMessageSenderRole in ['student', 'teacher']) &&
         ('createdAt' in data && isTimestampOrString(data.createdAt)) &&
         isOptionalTimestampOrString(data, 'updatedAt');
+    }
+
+    // Partial-safe teacher update validator for questionInquiries (protects immutable fields & stays under expr ceiling)
+    function isValidQuestionInquiryTeacherUpdate(data) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return hasNoImmutableChanges(['studentId', 'createdAt', 'comment']) &&
+        changed.hasOnly([
+          'studentName', 'questionId', 'questionText', 'topic',
+          'subtopicId', 'topicId', 'subjectId',
+          'status', 'isReadByStudent', 'isReadByTeacher', 'senderRole',
+          'reply', 'teacherReply', 'repliedAt', 'repliedBy', 'repliedByName',
+          'messages', 'schemaVersion', 'lastMessageAt', 'lastMessageBy',
+          'lastMessageSenderRole', 'updatedAt'
+        ]) &&
+        (!changed.hasAny(['studentName']) || isOptionalString(data, 'studentName', 128)) &&
+        (!changed.hasAny(['questionId']) || isOptionalString(data, 'questionId', 128)) &&
+        (!changed.hasAny(['questionText']) || isOptionalString(data, 'questionText', 5000)) &&
+        (!changed.hasAny(['topic']) || isOptionalString(data, 'topic', 256)) &&
+        (!changed.hasAny(['subtopicId']) || isOptionalString(data, 'subtopicId', 128)) &&
+        (!changed.hasAny(['topicId']) || isOptionalString(data, 'topicId', 128)) &&
+        (!changed.hasAny(['subjectId']) || isOptionalString(data, 'subjectId', 128)) &&
+        (!changed.hasAny(['status']) || ('status' in data && data.status in ['pending', 'answered'])) &&
+        (!changed.hasAny(['isReadByStudent']) || isOptionalBool(data, 'isReadByStudent')) &&
+        (!changed.hasAny(['isReadByTeacher']) || isOptionalBool(data, 'isReadByTeacher')) &&
+        (!changed.hasAny(['senderRole']) || data.get('senderRole', null) == null ||
+          data.senderRole in ['student', 'teacher']) &&
+        (!changed.hasAny(['reply']) || isOptionalString(data, 'reply', 5000)) &&
+        (!changed.hasAny(['teacherReply']) || isOptionalString(data, 'teacherReply', 5000)) &&
+        (!changed.hasAny(['repliedAt']) || isOptionalTimestampOrString(data, 'repliedAt')) &&
+        (!changed.hasAny(['repliedBy']) || isOptionalString(data, 'repliedBy', 128)) &&
+        (!changed.hasAny(['repliedByName']) || isOptionalString(data, 'repliedByName', 128)) &&
+        (!changed.hasAny(['messages']) || (
+          data.get('messages', null) != null &&
+          data.messages is list &&
+          data.messages.size() <= 50 &&
+          (data.messages.size() == 0 || isValidInquiryMessage(data.messages[data.messages.size() - 1]))
+        )) &&
+        (!changed.hasAny(['schemaVersion']) || data.get('schemaVersion', null) == null ||
+          data.schemaVersion == 2) &&
+        (!changed.hasAny(['lastMessageAt']) || isOptionalTimestampOrString(data, 'lastMessageAt')) &&
+        (!changed.hasAny(['lastMessageBy']) || isOptionalString(data, 'lastMessageBy', 128)) &&
+        (!changed.hasAny(['lastMessageSenderRole']) || data.get('lastMessageSenderRole', null) == null ||
+          data.lastMessageSenderRole in ['student', 'teacher']) &&
+        (!changed.hasAny(['updatedAt']) || isOptionalTimestampOrString(data, 'updatedAt'));
+    }
+
+    // Strict append-only follow-up validator for students replying inside their own inquiry thread
+    function isValidStudentInquiryFollowUp() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let rawOldMsgs = resource.data.get('messages', []);
+      let oldMsgs = rawOldMsgs is list ? rawOldMsgs : [];
+      let newMsgs = request.resource.data.get('messages', null);
+      return (rawOldMsgs == null || rawOldMsgs is list) &&
+        changed.hasOnly([
+          'messages', 'status', 'isReadByStudent', 'isReadByTeacher',
+          'lastMessageAt', 'lastMessageBy', 'lastMessageSenderRole', 'updatedAt'
+        ]) &&
+        request.resource.data.get('status', '') == 'pending' &&
+        request.resource.data.get('isReadByStudent', false) == true &&
+        request.resource.data.get('isReadByTeacher', false) == false &&
+        request.resource.data.get('lastMessageBy', '') == request.auth.uid &&
+        request.resource.data.get('lastMessageSenderRole', '') == 'student' &&
+        ('lastMessageAt' in request.resource.data && isTimestampOrString(request.resource.data.lastMessageAt)) &&
+        isOptionalTimestampOrString(request.resource.data, 'updatedAt') &&
+        newMsgs is list &&
+        newMsgs.size() == oldMsgs.size() + 1 &&
+        newMsgs.size() <= 50 &&
+        (oldMsgs.size() == 0 || newMsgs[0:oldMsgs.size()] == oldMsgs) &&
+        isValidInquiryMessage(newMsgs[oldMsgs.size()]) &&
+        newMsgs[oldMsgs.size()].senderId == request.auth.uid &&
+        newMsgs[oldMsgs.size()].senderRole == 'student';
     }
 
     function isValidTodo(data) {
@@ -884,6 +983,128 @@ service cloud.firestore {
         isOptionalString(data, 'assignedTestId', 128) &&
         isOptionalNumber(data, 'repetitionIndex', 1, 500) &&
         isOptionalNumber(data, 'totalRepetitions', 1, 500);
+    }
+
+    function isValidCermatTestWrite(data) {
+      return data.keys().hasOnly([
+          'id', 'slug', 'title', 'subject', 'year', 'termLabel',
+          'officialQuestionCount', 'maxPoints', 'timeLimitMinutes',
+          'description', 'isPublic', 'isHidden', 'parentContexts',
+          'questions', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.get('id', ''), 120) &&
+        isNonEmptyString(data.get('slug', ''), 120) &&
+        isNonEmptyString(data.get('title', ''), 256) &&
+        ('subject' in data && data.subject in ['cj', 'ma']) &&
+        ('year' in data && data.year is number && data.year >= 2000 && data.year <= 2100) &&
+        isNonEmptyString(data.get('termLabel', ''), 128) &&
+        ('officialQuestionCount' in data && data.officialQuestionCount is number &&
+          data.officialQuestionCount >= 1 && data.officialQuestionCount <= 100) &&
+        ('maxPoints' in data && data.maxPoints is number &&
+          data.maxPoints >= 1 && data.maxPoints <= 100) &&
+        ('timeLimitMinutes' in data && data.timeLimitMinutes is number &&
+          data.timeLimitMinutes >= 1 && data.timeLimitMinutes <= 300) &&
+        isOptionalString(data, 'description', 5000) &&
+        ('isPublic' in data && data.isPublic is bool) &&
+        isOptionalBool(data, 'isHidden') &&
+        ('parentContexts' in data && data.parentContexts is list && data.parentContexts.size() <= 50) &&
+        ('questions' in data && data.questions is list && data.questions.size() <= 100) &&
+        isOptionalString(data, 'createdBy', 128) &&
+        isOptionalTimestampOrString(data, 'createdAt') &&
+        isOptionalTimestampOrString(data, 'updatedAt');
+    }
+
+    function isValidCermatFormulasWrite(data) {
+      return data.keys().hasOnly(['sections', 'updatedAt', 'updatedBy']) &&
+        ('sections' in data && data.sections is list && data.sections.size() <= 50) &&
+        isOptionalTimestampOrString(data, 'updatedAt') &&
+        isOptionalString(data, 'updatedBy', 128);
+    }
+
+    function isValidCermatAttemptCreate(data) {
+      return data.keys().hasOnly([
+          'id', 'uid', 'testId', 'subject', 'mode', 'status',
+          'answers', 'flaggedQuestionIds', 'selfAssessments', 'checkedQuestionIds',
+          'remainingSeconds', 'elapsedSeconds', 'score', 'maxScore', 'percentage',
+          'questionResults', 'startedAt', 'updatedAt', 'submittedAt', 'createdAt'
+        ]) &&
+        isNonEmptyString(data.get('id', ''), 160) &&
+        isNonEmptyString(data.get('uid', ''), 128) &&
+        isNonEmptyString(data.get('testId', ''), 120) &&
+        ('subject' in data && data.subject in ['cj', 'ma']) &&
+        ('mode' in data && data.mode in ['exam', 'training']) &&
+        ('status' in data && data.status in ['in_progress', 'submitted']) &&
+        ('answers' in data && data.answers is map && data.answers.size() <= 100) &&
+        ('flaggedQuestionIds' in data && data.flaggedQuestionIds is list && data.flaggedQuestionIds.size() <= 60) &&
+        ('selfAssessments' in data && data.selfAssessments is map && data.selfAssessments.size() <= 60) &&
+        (data.get('checkedQuestionIds', null) == null ||
+          (data.checkedQuestionIds is list && data.checkedQuestionIds.size() <= 60)) &&
+        ('remainingSeconds' in data && data.remainingSeconds is number &&
+          data.remainingSeconds >= 0 && data.remainingSeconds <= 14400) &&
+        ('elapsedSeconds' in data && data.elapsedSeconds is number &&
+          data.elapsedSeconds >= 0 && data.elapsedSeconds <= 14400) &&
+        ('score' in data && data.score is number && data.score >= 0 && data.score <= 100) &&
+        ('maxScore' in data && data.maxScore is number && data.maxScore > 0 && data.maxScore <= 100) &&
+        ('percentage' in data && data.percentage is number && data.percentage >= 0 && data.percentage <= 100) &&
+        (data.get('questionResults', null) == null ||
+          (data.questionResults is map && data.questionResults.size() <= 100)) &&
+        ('startedAt' in data && isTimestampOrString(data.startedAt)) &&
+        ('createdAt' in data && isTimestampOrString(data.createdAt)) &&
+        ('updatedAt' in data && isTimestampOrString(data.updatedAt)) &&
+        isOptionalTimestampOrString(data, 'submittedAt') &&
+        (data.status == 'in_progress' || ('submittedAt' in data && data.submittedAt != null));
+    }
+
+    // Partial-safe update validator for cermatTestAttempts (stays well under 1000 exprs).
+    // Once submitted, ONLY post-submit self-assessment recalculation fields may change.
+    function isValidCermatAttemptUpdate(data) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return (
+        resource.data.status == 'submitted' &&
+        changed.hasOnly(['selfAssessments', 'score', 'percentage', 'questionResults', 'updatedAt']) &&
+        (!changed.hasAny(['selfAssessments']) ||
+          ('selfAssessments' in data && data.selfAssessments is map && data.selfAssessments.size() <= 60)) &&
+        (!changed.hasAny(['score']) ||
+          ('score' in data && data.score is number && data.score >= 0 && data.score <= 100)) &&
+        (!changed.hasAny(['percentage']) ||
+          ('percentage' in data && data.percentage is number && data.percentage >= 0 && data.percentage <= 100)) &&
+        (!changed.hasAny(['questionResults']) || data.get('questionResults', null) == null ||
+          (data.questionResults is map && data.questionResults.size() <= 100)) &&
+        (!changed.hasAny(['updatedAt']) || ('updatedAt' in data && isTimestampOrString(data.updatedAt)))
+      ) || (
+        resource.data.status == 'in_progress' &&
+        changed.hasOnly([
+          'status', 'answers', 'flaggedQuestionIds', 'selfAssessments', 'checkedQuestionIds',
+          'remainingSeconds', 'elapsedSeconds', 'score', 'maxScore', 'percentage',
+          'questionResults', 'submittedAt', 'updatedAt'
+        ]) &&
+        (!changed.hasAny(['status']) || ('status' in data && data.status in ['in_progress', 'submitted'])) &&
+        (!changed.hasAny(['answers']) ||
+          ('answers' in data && data.answers is map && data.answers.size() <= 100)) &&
+        (!changed.hasAny(['flaggedQuestionIds']) ||
+          ('flaggedQuestionIds' in data && data.flaggedQuestionIds is list && data.flaggedQuestionIds.size() <= 60)) &&
+        (!changed.hasAny(['selfAssessments']) ||
+          ('selfAssessments' in data && data.selfAssessments is map && data.selfAssessments.size() <= 60)) &&
+        (!changed.hasAny(['checkedQuestionIds']) || data.get('checkedQuestionIds', null) == null ||
+          (data.checkedQuestionIds is list && data.checkedQuestionIds.size() <= 60)) &&
+        (!changed.hasAny(['remainingSeconds']) ||
+          ('remainingSeconds' in data && data.remainingSeconds is number &&
+           data.remainingSeconds >= 0 && data.remainingSeconds <= 14400)) &&
+        (!changed.hasAny(['elapsedSeconds']) ||
+          ('elapsedSeconds' in data && data.elapsedSeconds is number &&
+           data.elapsedSeconds >= 0 && data.elapsedSeconds <= 14400)) &&
+        (!changed.hasAny(['score']) ||
+          ('score' in data && data.score is number && data.score >= 0 && data.score <= 100)) &&
+        (!changed.hasAny(['maxScore']) ||
+          ('maxScore' in data && data.maxScore is number && data.maxScore > 0 && data.maxScore <= 100)) &&
+        (!changed.hasAny(['percentage']) ||
+          ('percentage' in data && data.percentage is number && data.percentage >= 0 && data.percentage <= 100)) &&
+        (!changed.hasAny(['questionResults']) || data.get('questionResults', null) == null ||
+          (data.questionResults is map && data.questionResults.size() <= 100)) &&
+        (!changed.hasAny(['submittedAt']) || isOptionalTimestampOrString(data, 'submittedAt')) &&
+        (!changed.hasAny(['updatedAt']) || ('updatedAt' in data && isTimestampOrString(data.updatedAt))) &&
+        (data.status == 'in_progress' || ('submittedAt' in data && data.submittedAt != null))
+      );
     }
 
     // =========================================================================
@@ -1079,7 +1300,8 @@ service cloud.firestore {
         // SEC-29: setDoc() from practiceService omits createdAt on updates; permit omission or exact match while blocking mutation
         (!('createdAt' in request.resource.data) || unchanged('createdAt')) &&
         unchanged('subtopicId') &&
-        unchanged('userId') &&
+        // Legacy docs may contain userId while setDoc() omits it; allow omitting or keeping own UID while blocking spoofing
+        (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid) &&
         isValidActivePracticeSession(request.resource.data);
       allow delete: if isTeacher() || (isAuthenticated() && (
         ('studentId' in resource.data && resource.data.studentId == request.auth.uid) ||
@@ -1145,7 +1367,13 @@ service cloud.firestore {
           request.resource.data.studentId == request.auth.uid &&
           request.resource.data.status == 'pending' &&
           (!('senderRole' in request.resource.data) || request.resource.data.senderRole == 'student') &&
-          (!('isReadByStudent' in request.resource.data) || request.resource.data.isReadByStudent == false) &&
+          (!('isReadByStudent' in request.resource.data) || request.resource.data.isReadByStudent is bool) &&
+          (!('isReadByTeacher' in request.resource.data) || request.resource.data.isReadByTeacher == false) &&
+          (!('messages' in request.resource.data) ||
+            (request.resource.data.messages is list && request.resource.data.messages.size() == 0)) &&
+          (!('schemaVersion' in request.resource.data) || request.resource.data.schemaVersion == 2) &&
+          (!('lastMessageBy' in request.resource.data) || request.resource.data.lastMessageBy == request.auth.uid) &&
+          (!('lastMessageSenderRole' in request.resource.data) || request.resource.data.lastMessageSenderRole == 'student') &&
           (!('reply' in request.resource.data) || request.resource.data.reply == null) &&
           (!('teacherReply' in request.resource.data) || request.resource.data.teacherReply == null) &&
           (!('repliedAt' in request.resource.data) || request.resource.data.repliedAt == null) &&
@@ -1155,13 +1383,16 @@ service cloud.firestore {
         );
       allow update: if (
           isTeacher() &&
-          hasNoImmutableChanges(['studentId', 'createdAt']) &&
-          isValidQuestionInquiry(request.resource.data)
+          isValidQuestionInquiryTeacherUpdate(request.resource.data)
         ) || (
           isAuthenticated() &&
-          resource.data.studentId == request.auth.uid &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isReadByStudent']) &&
-          request.resource.data.isReadByStudent == true
+          resource.data.studentId == request.auth.uid && (
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isReadByStudent']) &&
+              request.resource.data.isReadByStudent == true
+            ) ||
+            isValidStudentInquiryFollowUp()
+          )
         );
       allow delete: if isTeacher();
     }
@@ -1194,6 +1425,40 @@ service cloud.firestore {
         );
       allow delete: if isTeacher() ||
         (isOwner(resource.data.studentId) && resource.data.addedBy == request.auth.uid);
+    }
+
+    match /cermatTests/{testId} {
+      allow read: if isTeacher() ||
+        (isAuthenticated() && resource.data.isPublic == true && isNotHidden(resource.data));
+      allow create: if isTeacher() && isValidCermatTestWrite(request.resource.data);
+      allow update: if isTeacher() &&
+        hasNoImmutableChanges(['createdAt', 'createdBy']) &&
+        isValidCermatTestWrite(request.resource.data);
+      allow delete: if isTeacher();
+    }
+
+    match /cermatFormulas/{docId} {
+      allow read: if isAuthenticated() || isTeacher();
+      allow create, update: if isTeacher() && isValidCermatFormulasWrite(request.resource.data);
+      allow delete: if isTeacher();
+    }
+
+    match /cermatConfig/{docId} {
+      allow read, write: if false;
+    }
+
+    match /cermatTestAttempts/{attemptId} {
+      allow read: if isTeacher() ||
+        (isAuthenticated() && resource.data.uid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        request.resource.data.uid == request.auth.uid &&
+        isValidCermatAttemptCreate(request.resource.data);
+      allow update: if isAuthenticated() &&
+        resource.data.uid == request.auth.uid &&
+        hasNoImmutableChanges(['id', 'uid', 'testId', 'subject', 'mode', 'createdAt', 'startedAt']) &&
+        isValidCermatAttemptUpdate(request.resource.data);
+      allow delete: if isTeacher() ||
+        (isAuthenticated() && resource.data.uid == request.auth.uid);
     }
 
     // Backend-only operational & audit collections (never readable/writable from clients)

@@ -44,6 +44,31 @@ const getSafeExternalUrl = (url?: string | null): string | undefined => {
   }
 };
 
+const formatNotificationPreviewText = (rawText?: string | null, maxLen: number = 90): string => {
+  const collapsed = String(rawText || '')
+    .replace(/\$\$([\s\S]+?)\$\$/g, (_, inner) => `$${String(inner).trim()}$`)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!collapsed) return '';
+  if (collapsed.length <= maxLen) return collapsed;
+
+  // Avoid slicing through an inline $...$ LaTeX expression
+  const mathRegex = /\$[^$]+?\$/g;
+  let match: RegExpExecArray | null;
+  let cutIndex = maxLen;
+  while ((match = mathRegex.exec(collapsed)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (start < cutIndex && end > cutIndex) {
+      cutIndex = end <= maxLen + 35 ? end : start > 0 ? start : maxLen;
+      break;
+    }
+  }
+
+  const trimmed = collapsed.slice(0, cutIndex).trimEnd();
+  return trimmed.length < collapsed.length ? `${trimmed}...` : trimmed;
+};
+
 export function useNotifications() {
   const {
     user,
@@ -503,13 +528,21 @@ export function useNotifications() {
         // 5. Answered inquiries
         inquiriesList.forEach(inquiry => {
           if (inquiry.status === 'answered') {
-            const time = safeToDate(inquiry.repliedAt) || safeToDate(inquiry.createdAt) || new Date(0);
+            const time =
+              safeToDate(inquiry.lastMessageAt) ||
+              safeToDate(inquiry.repliedAt) ||
+              safeToDate(inquiry.createdAt) ||
+              new Date(0);
             const isUnread = !inquiry.isReadByStudent && time > lastViewed;
+            const messages = Array.isArray(inquiry.messages) ? inquiry.messages : [];
+            const latestTeacherMsg = [...messages].reverse().find((m: any) => m?.senderRole === 'teacher');
+            const latestReplyText = latestTeacherMsg?.text || inquiry.reply || '';
+            const preview = formatNotificationPreviewText(latestReplyText, 90);
             list.push({
               id: `inquiry-${inquiry.id}`,
               type: 'inquiry_answer',
               title: `Odpověď na: ${inquiry.topic || 'Dotaz k učivu'}`,
-              description: inquiry.reply ? `"${inquiry.reply.slice(0, 60)}${inquiry.reply.length > 60 ? '...' : ''}"` : 'Učitel odpověděl na tvůj dotaz',
+              description: preview ? `"${preview}"` : 'Učitel odpověděl na tvůj dotaz',
               timestamp: time,
               isNew: isUnread,
               link: '/',
@@ -547,16 +580,21 @@ export function useNotifications() {
       // Teacher notifications:
       // a) Student inquiries pending answer
       inquiriesList.forEach(inquiry => {
-        const time = safeToDate(inquiry.createdAt) || new Date(0);
+        const time = safeToDate(inquiry.lastMessageAt) || safeToDate(inquiry.createdAt) || new Date(0);
+        const messages = Array.isArray(inquiry.messages) ? inquiry.messages : [];
+        const hasFollowUp = messages.length > 0;
+        const latestStudentMsg = [...messages].reverse().find((m: any) => m?.senderRole === 'student');
+        const latestStudentText = latestStudentMsg?.text || inquiry.comment || '';
+        const preview = formatNotificationPreviewText(latestStudentText, 90);
         list.push({
           id: `teacher-inquiry-${inquiry.id}`,
           type: 'inquiry_new',
           title: `${inquiry.studentName || 'Žák'}: ${inquiry.topic || 'Dotaz k učivu'}`,
-          description: `"${(inquiry.comment || '').slice(0, 60)}${(inquiry.comment || '').length > 60 ? '...' : ''}"`,
+          description: preview ? `"${preview}"` : 'Žák poslal dotaz',
           timestamp: time,
           isNew: time > lastViewed,
           link: '/teacher?tab=inquiries',
-          tagText: 'Nový dotaz žáka',
+          tagText: hasFollowUp ? 'Nová odpověď v dotazu' : 'Nový dotaz od studenta',
         });
       });
 

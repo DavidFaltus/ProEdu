@@ -197,3 +197,23 @@ test('firestore.rules enforces isPremiumOrAdmin for practice todos and partial-s
     'firestore.rules must prevent students from deleting teacher-assigned practice todos'
   );
 });
+
+test('PracticeScheduleModal renders UnifiedPaywallModal directly and never opens scheduler for users without subscription', () => {
+  const modalSrc = fs.readFileSync(path.resolve('src/components/PracticeScheduleModal.tsx'), 'utf-8').replace(/\r\n/g, '\n');
+
+  assert.ok(
+    modalSrc.includes('const hasScheduleAccess = isPremium || isCourseUser || isTeacher;'),
+    'PracticeScheduleModal must derive hasScheduleAccess from isPremium || isCourseUser || isTeacher'
+  );
+  assert.ok(
+    modalSrc.includes('if (!isOpen || !hasScheduleAccess || !isPickerExpanded) return;'),
+    'PracticeScheduleModal must skip catalog fetching when user lacks schedule access'
+  );
+
+  const earlyPaywallIdx = modalSrc.indexOf('if (!hasScheduleAccess) {\n    return (\n      <UnifiedPaywallModal');
+  const dialogIdx = modalSrc.indexOf('<Dialog open={isOpen}');
+  assert.ok(
+    earlyPaywallIdx !== -1 && dialogIdx !== -1 && earlyPaywallIdx < dialogIdx,
+    'PracticeScheduleModal must short-circuit to UnifiedPaywallModal before rendering scheduler Dialog'
+  );
+});

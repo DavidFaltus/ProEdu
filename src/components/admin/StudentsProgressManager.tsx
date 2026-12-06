@@ -21,7 +21,8 @@ import {
   Check,
   Loader2,
   Plus,
-  Trash2
+  Trash2,
+  PlayCircle
 } from 'lucide-react';
 import { format, isBefore, startOfDay } from 'date-fns';
 import { Card, CardHeader, CardTitle, CardContent } from '../ui/card';
@@ -38,6 +39,9 @@ import {
 import { cn, safeToDate } from '../../lib/utils';
 import { 
   getStudentsProgressList, 
+  getStudentDetailedProgress,
+  buildStudentProgressMetrics,
+  normalizePracticeSubject,
   StudentProgressItem, 
   StudentPracticeAttempt,
   updateStudentAccess,
@@ -109,6 +113,8 @@ export default function StudentsProgressManager() {
   const [studentPracticeTodos, setStudentPracticeTodos] = useState<TodoItem[]>([]);
   const [loadingStudentTodos, setLoadingStudentTodos] = useState(false);
   const [updatingTodoId, setUpdatingTodoId] = useState<string | null>(null);
+  const [loadingStudentDetails, setLoadingStudentDetails] = useState(false);
+  const [detailRefreshTick, setDetailRefreshTick] = useState(0);
 
   const loadStudentTodos = async (studentUid: string) => {
     setLoadingStudentTodos(true);
@@ -129,6 +135,41 @@ export default function StudentsProgressManager() {
       setStudentPracticeTodos([]);
     }
   }, [selectedStudentId]);
+
+  // Hloubkové načtení všech pokusů a rozpracovaných cvičení vybraného studenta bez globálního limitu
+  useEffect(() => {
+    if (!selectedStudentId) {
+      setLoadingStudentDetails(false);
+      return;
+    }
+
+    let cancelled = false;
+    const targetUid = selectedStudentId;
+    setLoadingStudentDetails(true);
+
+    getStudentDetailedProgress(targetUid)
+      .then((details) => {
+        if (cancelled) return;
+        const mergedMetrics = buildStudentProgressMetrics(details.attempts, details.activeSessions);
+        setStudents((prev) =>
+          prev.map((s) => (s.uid === targetUid ? { ...s, ...mergedMetrics } : s))
+        );
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.warn('Nepodařilo se načíst kompletní detail pokroku studenta:', err);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingStudentDetails(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedStudentId, detailRefreshTick]);
 
   const handleOpenAssignModal = (student: StudentProgressItem | null) => {
     setAssignPreselectedStudent(student);
@@ -175,9 +216,10 @@ export default function StudentsProgressManager() {
     else setLoading(true);
 
     try {
-      const data = await getStudentsProgressList();
+      const data = await getStudentsProgressList({ forceRefresh: isManual });
       setStudents(data);
       if (isManual) {
+        setDetailRefreshTick(prev => prev + 1);
         toast.success('Seznam studentů byl aktualizován');
       }
       // Pokud nebyl vybrán student a máme studenty, předvybereme prvního
@@ -297,14 +339,18 @@ export default function StudentsProgressManager() {
   const filteredAttempts = useMemo(() => {
     if (!selectedStudent) return [];
     if (subjectFilter === 'all') return selectedStudent.attempts;
-    return selectedStudent.attempts.filter(a => a.subject.toLowerCase() === subjectFilter.toLowerCase());
+    return selectedStudent.attempts.filter(
+      a => normalizePracticeSubject(a.subject, a.subtopicTitle) === subjectFilter
+    );
   }, [selectedStudent, subjectFilter]);
 
   // Globální souhrnné statistiky
   const overallStats = useMemo(() => {
     const totalStudents = students.length;
     const totalAttempts = students.reduce((acc, s) => acc + s.totalAttempts, 0);
-    const activeStudents = students.filter(s => s.totalAttempts > 0).length;
+    const activeStudents = students.filter(
+      s => s.isActive || s.totalAttempts > 0 || s.inProgressQuestionsCount > 0
+    ).length;
     const studentsWithAttempts = students.filter(s => s.totalAttempts > 0);
     const overallAvg = studentsWithAttempts.length > 0
       ? Math.round(studentsWithAttempts.reduce((acc, s) => acc + s.averagePercentage, 0) / studentsWithAttempts.length)
@@ -312,6 +358,12 @@ export default function StudentsProgressManager() {
 
     return { totalStudents, totalAttempts, activeStudents, overallAvg };
   }, [students]);
+
+  const formatQuestionsCount = (count: number) => {
+    if (count === 1) return '1 otázka';
+    if (count >= 2 && count <= 4) return `${count} otázky`;
+    return `${count} otázek`;
+  };
 
   const formatDate = (date: Date | null | undefined) => {
     if (!date) return 'Zatím neprocvičoval(a)';
@@ -454,7 +506,7 @@ export default function StudentsProgressManager() {
           <div className="text-3xl font-black text-gray-900 font-mono">
             {overallStats.activeStudents}
           </div>
-          <p className="text-[11px] text-gray-400 font-medium">Alespoň 1 procvičená lekce</p>
+          <p className="text-[11px] text-gray-400 font-medium">Dokončené nebo rozpracované cvičení</p>
         </Card>
       </div>
 
@@ -587,6 +639,20 @@ export default function StudentsProgressManager() {
                           <span className="text-[10px] text-gray-400 font-bold">
                             {student.totalAttempts}× procvičeno
                           </span>
+                          {student.inProgressQuestionsCount > 0 && (
+                            <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200/80 px-2 py-0.5 rounded-md">
+                              Rozpracováno: {formatQuestionsCount(student.inProgressQuestionsCount)}
+                            </span>
+                          )}
+                        </>
+                      ) : student.inProgressQuestionsCount > 0 ? (
+                        <>
+                          <span className="text-[10px] font-black text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg">
+                            Rozpracováno: {formatQuestionsCount(student.inProgressQuestionsCount)}
+                          </span>
+                          <span className="text-[10px] text-amber-600 font-bold">
+                            Právě procvičuje
+                          </span>
                         </>
                       ) : (
                         <span className="text-[10px] font-semibold text-gray-400 bg-gray-50 px-2 py-1 rounded-lg">
@@ -638,7 +704,7 @@ export default function StudentsProgressManager() {
                         {selectedStudent.email}
                       </p>
                       <p className="text-gray-400 text-[11px] font-medium mt-1">
-                        Registrace: {formatShortDate(selectedStudent.createdAt)} • Poslední aktivita: {formatDate(selectedStudent.lastPracticeAt)}
+                        Registrace: {formatShortDate(selectedStudent.createdAt)} • Poslední aktivita: {formatDate(selectedStudent.lastActivityAt || selectedStudent.lastPracticeAt)}
                       </p>
                     </div>
                   </div>
@@ -869,12 +935,90 @@ export default function StudentsProgressManager() {
                 )}
               </div>
 
+              {/* IN-PROGRESS PRACTICE SESSIONS */}
+              {selectedStudent.activeSessions.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <h4 className="text-lg font-black text-gray-900 tracking-tight flex items-center gap-2">
+                      <PlayCircle size={19} className="text-amber-500" />
+                      <span>Rozpracovaná procvičování ({selectedStudent.activeSessions.length})</span>
+                    </h4>
+                    <span className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200/80 px-2.5 py-1 rounded-xl">
+                      Celkem rozpracováno: {formatQuestionsCount(selectedStudent.inProgressQuestionsCount)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {selectedStudent.activeSessions.map((session) => {
+                      const normalizedSubject = normalizePracticeSubject(session.subject, session.subtopicTitle);
+                      const isMath = normalizedSubject === 'Matematika';
+                      const progressPct = session.totalCount > 0
+                        ? Math.min(100, Math.round((session.answeredCount / session.totalCount) * 100))
+                        : 0;
+
+                      return (
+                        <div
+                          key={session.id}
+                          className="bg-amber-50/40 p-4 sm:p-5 rounded-3xl border border-amber-200/80 shadow-2xs space-y-3"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 mb-1 flex-wrap">
+                                <span
+                                  className={cn(
+                                    'text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md',
+                                    isMath
+                                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200/60'
+                                      : 'bg-rose-50 text-rose-800 border border-rose-200/60'
+                                  )}
+                                >
+                                  {normalizedSubject}
+                                </span>
+                                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200">
+                                  Rozpracováno
+                                </span>
+                                <span className="text-[11px] text-gray-500 font-semibold flex items-center gap-1">
+                                  <Clock size={12} />
+                                  {formatDate(session.updatedAt)}
+                                </span>
+                              </div>
+                              <h5 className="font-bold text-gray-900 text-base">
+                                {session.subtopicTitle}
+                              </h5>
+                            </div>
+
+                            <div className="text-right shrink-0">
+                              <span className="px-3 py-1 rounded-xl text-sm font-black border font-mono inline-block bg-white text-amber-900 border-amber-200 shadow-2xs">
+                                {session.answeredCount} / {session.totalCount}
+                              </span>
+                              <div className="text-[11px] font-bold text-gray-600 mt-1">
+                                {session.correctCount} správně
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="w-full bg-amber-100/80 rounded-full h-2 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-amber-500 transition-all duration-500"
+                              style={{ width: `${progressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* PRACTICE ATTEMPTS / RESULTS LIST */}
               <div className="space-y-4">
                 <div className="flex items-center justify-between gap-3">
                   <h4 className="text-lg font-black text-gray-900 tracking-tight flex items-center gap-2">
                     <BarChart3 size={18} className="text-blue-600" />
-                    Historie procvičovaných témat ({filteredAttempts.length})
+                    <span>Historie procvičovaných témat ({filteredAttempts.length})</span>
+                    {loadingStudentDetails && (
+                      <Loader2 size={15} className="animate-spin text-blue-500" />
+                    )}
                   </h4>
 
                   {/* Subject filter */}
@@ -915,15 +1059,18 @@ export default function StudentsProgressManager() {
                       Žádné výsledky procvičování
                     </p>
                     <p className="text-gray-400 text-xs">
-                      {selectedStudent.totalAttempts === 0 
-                        ? 'Student zatím v aplikaci nedokončil žádné procvičování.'
+                      {selectedStudent.totalAttempts === 0
+                        ? selectedStudent.inProgressQuestionsCount > 0
+                          ? 'Student má rozpracované procvičování, ale zatím žádné plně nedokončil.'
+                          : 'Student zatím v aplikaci nedokončil žádné procvičování.'
                         : 'Pro vybraný filtr předmětu nebyly nalezeny žádné záznamy.'}
                     </p>
                   </Card>
                 ) : (
                   <div className="space-y-3">
                     {filteredAttempts.map((attempt) => {
-                      const isMath = attempt.subject.toLowerCase() === 'matematika';
+                      const normalizedSubject = normalizePracticeSubject(attempt.subject, attempt.subtopicTitle);
+                      const isMath = normalizedSubject === 'Matematika';
 
                       return (
                         <div
@@ -939,7 +1086,7 @@ export default function StudentsProgressManager() {
                                     ? "bg-emerald-50 text-emerald-800 border border-emerald-200/60" 
                                     : "bg-rose-50 text-rose-800 border border-rose-200/60"
                                 )}>
-                                  {attempt.subject}
+                                  {normalizedSubject}
                                 </span>
                                 <span className="text-[11px] text-gray-400 font-semibold flex items-center gap-1">
                                   <Clock size={12} />

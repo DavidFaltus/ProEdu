@@ -31,7 +31,7 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
 
   if (cleanPath === '/' || cleanPath === '/student' || cleanPath === '/student/dashboard' || cleanPath === '/dashboard') {
     return {
-      title: 'ProEdu | Příprava na přijímací zkoušky CERMAT z matematiky a češtiny',
+      title: 'Hlavní stránka | ProEducator',
       description: 'Interaktivní online příprava na přijímací zkoušky CERMAT na střední školy a víceletá gymnázia. Procvičování z matematiky a českého jazyka, studijní materiály a živé kurzy.',
       canonicalPath: '/',
       indexable: cleanPath === '/',
@@ -39,7 +39,7 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
   }
   if (cleanPath === '/practice') {
     return {
-      title: 'Procvičování na přijímačky CERMAT (Matematika a Čeština) | ProEdu',
+      title: 'Procvičování | ProEducator',
       description: 'Interaktivní procvičování všech témat k přijímacím zkouškám CERMAT z matematiky a českého jazyka s okamžitým vyhodnocením a vysvětlením.',
       canonicalPath: '/practice',
       indexable: true,
@@ -47,15 +47,39 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
   }
   if (cleanPath.startsWith('/practice/session/')) {
     return {
-      title: 'Trénink úloh | ProEdu',
+      title: 'Procvičování | ProEducator',
       description: 'Interaktivní trénink úloh k přijímacím zkouškám CERMAT.',
+      canonicalPath: cleanPath,
+      indexable: false,
+    };
+  }
+  if (cleanPath === '/testy') {
+    return {
+      title: 'Testy | ProEducator',
+      description: 'Vyzkoušej si autentické přijímačkové didaktické testy z českého jazyka a matematiky na střední školy v režimu zkoušky i v tréninkovém režimu.',
+      canonicalPath: '/testy',
+      indexable: true,
+    };
+  }
+  if (/^\/testy\/[^/]+\/vysledek$/.test(cleanPath)) {
+    return {
+      title: 'Výsledek testu | ProEducator',
+      description: 'Podrobné vyhodnocení přijímačkového testu, bodové skóre a postup řešení jednotlivých úloh.',
+      canonicalPath: cleanPath,
+      indexable: false,
+    };
+  }
+  if (/^\/testy\/[^/]+$/.test(cleanPath)) {
+    return {
+      title: 'Test | ProEducator',
+      description: 'Interaktivní přijímačkový didaktický test z matematiky nebo českého jazyka v režimu zkoušky i tréninku.',
       canonicalPath: cleanPath,
       indexable: false,
     };
   }
   if (cleanPath === '/learning') {
     return {
-      title: 'Studijní materiály a taháky k přijímačkám | ProEdu',
+      title: 'Materiály | ProEducator',
       description: 'Přehledné studijní materiály, taháky a vzorce z matematiky a českého jazyka pro přípravu na přijímací zkoušky na SŠ a gymnázia.',
       canonicalPath: '/learning',
       indexable: true,
@@ -63,15 +87,15 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
   }
   if (cleanPath.startsWith('/study/')) {
     return {
-      title: 'Výuková teorie a kroky | ProEdu',
-      description: 'Výuková teorie a postup řešení krok za krokem v aplikaci ProEdu.',
+      title: 'Výuka | ProEducator',
+      description: 'Výuková teorie a postup řešení krok za krokem v aplikaci ProEducator.',
       canonicalPath: cleanPath,
       indexable: false,
     };
   }
   if (cleanPath === '/statistics' || cleanPath === '/statistiky') {
     return {
-      title: 'Statistiky a pokrok | ProEdu',
+      title: 'Statistiky | ProEducator',
       description: 'Sledování osobního pokroku, úspěšnosti a statistik procvičování.',
       canonicalPath: '/statistics',
       indexable: false,
@@ -79,7 +103,7 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
   }
   if (cleanPath === '/courses') {
     return {
-      title: 'Přípravné kurzy na přijímací zkoušky CERMAT | ProEdu',
+      title: 'Kurzy | ProEducator',
       description: 'Živé online přípravné kurzy z matematiky a českého jazyka na přijímací zkoušky CERMAT s lektorem, záznamy lekcí a studijními materiály.',
       canonicalPath: '/courses',
       indexable: true,
@@ -87,15 +111,47 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
   }
   if (cleanPath.startsWith('/courses/')) {
     return {
-      title: 'Detail přípravného kurzu | ProEdu',
+      title: 'Kurz | ProEducator',
       description: 'Podrobnosti, sylabus a termíny živého přípravného kurzu na přijímací zkoušky CERMAT.',
       canonicalPath: cleanPath,
       indexable: true,
     };
   }
+  if (cleanPath === '/garden') {
+    return {
+      title: 'Zahrádka | ProEducator',
+      description: 'Osobní studijní zahrádka a motivační postup v aplikaci ProEducator.',
+      canonicalPath: '/garden',
+      indexable: false,
+    };
+  }
+  if (cleanPath === '/todo') {
+    return {
+      title: 'Úkoly | ProEducator',
+      description: 'Přehled studijních úkolů a přípravy v aplikaci ProEducator.',
+      canonicalPath: '/todo',
+      indexable: false,
+    };
+  }
+  if (cleanPath.startsWith('/test/')) {
+    return {
+      title: 'Test | ProEducator',
+      description: 'Vypracování přiřazeného testu v aplikaci ProEducator.',
+      canonicalPath: cleanPath,
+      indexable: false,
+    };
+  }
+  if (cleanPath.startsWith('/review/')) {
+    return {
+      title: 'Kontrola testu | ProEducator',
+      description: 'Přehled a hodnocení odevzdaného testu v aplikaci ProEducator.',
+      canonicalPath: cleanPath,
+      indexable: false,
+    };
+  }
   if (cleanPath === '/contact') {
     return {
-      title: 'Kontakt | ProEdu',
+      title: 'Kontakt | ProEducator',
       description: 'Kontaktujte tým ProEdu, s.r.o. ohledně online přípravy na přijímací zkoušky, kurzů a individuálního doučování.',
       canonicalPath: '/contact',
       indexable: true,
@@ -103,7 +159,7 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
   }
   if (cleanPath === '/terms' || cleanPath === '/podminky') {
     return {
-      title: 'Obchodní podmínky | ProEdu',
+      title: 'Obchodní podmínky | ProEducator',
       description: 'Všeobecné obchodní podmínky online vzdělávací platformy ProEdu, s.r.o.',
       canonicalPath: '/terms',
       indexable: cleanPath === '/terms',
@@ -111,23 +167,31 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
   }
   if (cleanPath === '/gdpr' || cleanPath === '/privacy') {
     return {
-      title: 'Zásady ochrany osobních údajů | ProEdu',
-      description: 'Informace o zpracování a ochraně osobních údajů (GDPR) v aplikaci ProEdu.',
+      title: 'Ochrana osobních údajů | ProEducator',
+      description: 'Informace o zpracování a ochraně osobních údajů (GDPR) v aplikaci ProEducator.',
       canonicalPath: '/privacy',
       indexable: cleanPath === '/privacy',
     };
   }
   if (cleanPath === '/doprava-a-platba') {
     return {
-      title: 'Doprava a platba | ProEdu',
+      title: 'Doprava a platba | ProEducator',
       description: 'Informace o způsobech platby kartou online přes platební bránu Comgate a okamžitém zpřístupnění digitálního předplatného ProEducator Premium.',
       canonicalPath: '/doprava-a-platba',
       indexable: true,
     };
   }
+  if (cleanPath === '/pravidla-opakovanych-plateb' || cleanPath === '/opakovane-platby') {
+    return {
+      title: 'Pravidla opakovaných plateb | ProEducator',
+      description: 'Podmínky opakovaných plateb a měsíčního předplatného ProEducator Premium přes platební bránu Comgate, včetně postupu zrušení a správy platební karty.',
+      canonicalPath: '/pravidla-opakovanych-plateb',
+      indexable: cleanPath === '/pravidla-opakovanych-plateb',
+    };
+  }
   if (cleanPath === '/settings') {
     return {
-      title: 'Nastavení účtu a předplatné | ProEdu',
+      title: 'Nastavení | ProEducator',
       description: 'Správa uživatelského profilu a předplatného ProEducator Premium.',
       canonicalPath: '/settings',
       indexable: false,
@@ -135,24 +199,24 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
   }
   if (cleanPath === '/teacher') {
     return {
-      title: 'Učitelský panel | ProEdu',
-      description: 'Administrace výukového obsahu ProEdu.',
+      title: 'Učitelský panel | ProEducator',
+      description: 'Administrace výukového obsahu ProEducator.',
       canonicalPath: '/teacher',
       indexable: false,
     };
   }
   if (cleanPath === '/login') {
     return {
-      title: 'Přihlášení a registrace | ProEdu',
-      description: 'Přihlášení do vzdělávací aplikace ProEdu.',
+      title: 'Přihlášení | ProEducator',
+      description: 'Přihlášení do vzdělávací aplikace ProEducator.',
       canonicalPath: '/login',
       indexable: false,
     };
   }
   if (cleanPath === '/reset-password') {
     return {
-      title: 'Obnovení hesla | ProEdu',
-      description: 'Nastavení nového hesla k účtu ProEdu.',
+      title: 'Obnovení hesla | ProEducator',
+      description: 'Nastavení nového hesla k účtu ProEducator.',
       canonicalPath: '/reset-password',
       indexable: false,
     };
@@ -160,10 +224,10 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
   if (cleanPath === '/payment/success' || cleanPath === '/payment/cancelled' || cleanPath === '/payment/pending') {
     const titleByPath =
       cleanPath === '/payment/success'
-        ? 'Platba úspěšná | ProEdu'
+        ? 'Platba úspěšná | ProEducator'
         : cleanPath === '/payment/cancelled'
-          ? 'Platba zrušena | ProEdu'
-          : 'Stav platby | ProEdu';
+          ? 'Platba zrušena | ProEducator'
+          : 'Stav platby | ProEducator';
     return {
       title: titleByPath,
       description: 'Výsledek platby předplatného ProEducator Premium.',
@@ -172,7 +236,7 @@ export const resolveRouteSeo = (pagePath: string): RouteSeoConfig => {
     };
   }
   return {
-    title: 'Stránka nenalezena (404) | ProEdu',
+    title: 'Stránka nenalezena (404) | ProEducator',
     description: 'Požadovaná stránka nebyla nalezena.',
     canonicalPath: cleanPath,
     indexable: false,

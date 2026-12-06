@@ -101,6 +101,19 @@ export async function readExcelFirstSheetRows(
   return rowsToRecords(sheetData);
 }
 
+export async function readExcelAllSheets(
+  input: ArrayBuffer | Uint8Array
+): Promise<Array<{ name: string; rows: Record<string, unknown>[] }>> {
+  const sheets = await readXlsxFile(input);
+  if (!sheets || sheets.length === 0) {
+    return [];
+  }
+  return sheets.map((s) => ({
+    name: String(s.sheet || '').trim(),
+    rows: rowsToRecords(s.data),
+  }));
+}
+
 export async function writeExcelWorkbookBuffer(sheets: ExcelSheetSpec[]): Promise<Uint8Array> {
   if (!Array.isArray(sheets) || sheets.length === 0) {
     throw new Error('At least one worksheet specification is required.');

@@ -239,7 +239,7 @@ export default function JokerZoneSection({ className }: JokerZoneSectionProps = 
       {/* MAIN 2-COLUMN GRID: Left Hero Video Card + Right 3 Stacked Bonus Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
         {/* LEFT COLUMN: +5 ŽOLÍKŮ VIDEO HERO CARD */}
-        <div className="lg:col-span-6 rounded-3xl bg-[#EEF5FF] border border-[#BFDBFE]/80 p-6 sm:p-7 flex flex-col justify-between gap-6">
+        <div className="group/joker-hero lg:col-span-6 rounded-3xl bg-[#EEF5FF] border border-[#BFDBFE]/80 p-6 sm:p-7 flex flex-col justify-between gap-6">
           <div className="space-y-4">
             <div>
               <span className="inline-block px-3.5 py-1 rounded-full bg-white text-[#0F2942] text-[10px] font-black uppercase tracking-wider shadow-2xs">
@@ -247,13 +247,24 @@ export default function JokerZoneSection({ className }: JokerZoneSectionProps = 
               </span>
             </div>
 
-            <div className="flex items-baseline gap-2 pt-1">
-              <span className="text-5xl sm:text-6xl font-black text-[#0F2942] tracking-tight leading-none">
-                +5
+            <div className="flex items-center gap-1.5 sm:gap-2 pt-1">
+              <span
+                aria-hidden="true"
+                className="shrink-0 -ml-1.5 sm:-ml-2 flex items-center justify-center"
+              >
+                <JokerBlueIcon
+                  alt=""
+                  className="w-12 h-12 sm:w-14 sm:h-14 drop-shadow-xs transition-transform duration-200 group-hover/joker-hero:scale-105 group-hover/joker-hero:-rotate-3"
+                />
               </span>
-              <span className="text-2xl sm:text-3xl font-black text-[#0F2942]">
-                žolíků
-              </span>
+              <div className="flex items-baseline gap-2 min-w-0 flex-wrap">
+                <span className="text-5xl sm:text-6xl font-black text-[#0F2942] tracking-tight leading-none">
+                  +5
+                </span>
+                <span className="text-2xl sm:text-3xl font-black text-[#0F2942]">
+                  žolíků
+                </span>
+              </div>
             </div>
 
             <p className="text-xs sm:text-sm text-[#0F2942]/80 font-medium leading-relaxed max-w-md">

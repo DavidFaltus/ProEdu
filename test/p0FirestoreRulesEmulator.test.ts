@@ -349,7 +349,7 @@ describe('P0 Firestore Security Rules (Emulator)', { skip: !hasEmulator }, () =>
     );
   });
 
-  test('SEC-12: activePracticeSessions enforces sessionId prefix and map size caps (<= 100)', async () => {
+  test('SEC-12: activePracticeSessions enforces sessionId prefix and map size caps (<= 500)', async () => {
     const baseSession = {
       studentId: 'student_free',
       subtopicId: 'sub_math_1',
@@ -374,23 +374,23 @@ describe('P0 Firestore Security Rules (Emulator)', { skip: !hasEmulator }, () =>
       setDoc(doc(freeDb('student_free'), 'activePracticeSessions', 'other_user_sub_math_1'), baseSession)
     );
 
-    // Oversized maps (> 100 keys) DENIED
+    // Oversized maps (> 500 keys) DENIED
     await assertFails(
       setDoc(doc(freeDb('student_free'), 'activePracticeSessions', 'student_free_sub_math_1'), {
         ...baseSession,
-        answersMap: makeLargeMap(101),
+        answersMap: makeLargeMap(501),
       })
     );
     await assertFails(
       setDoc(doc(freeDb('student_free'), 'activePracticeSessions', 'student_free_sub_math_1'), {
         ...baseSession,
-        openInputs: makeLargeMap(101),
+        openInputs: makeLargeMap(501),
       })
     );
     await assertFails(
       setDoc(doc(freeDb('student_free'), 'activePracticeSessions', 'student_free_sub_math_1'), {
         ...baseSession,
-        showHintMap: makeLargeMap(101),
+        showHintMap: makeLargeMap(501),
       })
     );
 

@@ -27,6 +27,7 @@ const today = new Date().toISOString().split('T')[0];
 const routes = [
   { path: '', changefreq: 'daily', priority: '1.00' },
   { path: '/practice', changefreq: 'daily', priority: '0.90' },
+  { path: '/testy', changefreq: 'weekly', priority: '0.90' },
   { path: '/courses', changefreq: 'weekly', priority: '0.90' },
   { path: '/courses/course-combo', changefreq: 'weekly', priority: '0.80' },
   { path: '/courses/course-math', changefreq: 'weekly', priority: '0.80' },
@@ -70,6 +71,7 @@ function generateRobotsTxt() {
 User-agent: *
 Allow: ${prefix}/
 Allow: ${prefix}/practice
+Allow: ${prefix}/testy
 Allow: ${prefix}/courses
 Allow: ${prefix}/courses/*
 Allow: ${prefix}/learning
@@ -86,6 +88,7 @@ Disallow: ${prefix}/garden
 Disallow: ${prefix}/todo
 Disallow: ${prefix}/settings
 Disallow: ${prefix}/test/
+Disallow: ${prefix}/testy/
 Disallow: ${prefix}/review/
 Disallow: ${prefix}/study/
 Disallow: ${prefix}/practice/session/

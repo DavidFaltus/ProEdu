@@ -238,7 +238,7 @@ export default function LearningSheets() {
   const [activeSubject, setActiveSubject] = useState<'Matematika' | 'Čeština'>('Matematika');
   const [gradeFilter, setGradeFilter] = useState<GradeFilter>('all');
   const [search, setSearch] = useState('');
-  const [selectedTopicKey, setSelectedTopicKey] = useState<string>('all'); // 'all' | '__exam__' | topic group key
+  const [selectedTopicKey, setSelectedTopicKey] = useState<string>('all'); // 'all' | '__free__' | '__exam__' | topic group key
   const [selectedTypes, setSelectedTypes] = useState<Record<MaterialType, boolean>>({
     worksheet: true,
     summary: true,
@@ -305,6 +305,13 @@ export default function LearningSheets() {
     setSelectedTopicKey('all');
     setVisibleLimit(8);
   }, [activeSubject, gradeFilter]);
+
+  // Pokud uživatel získá placený/učitelský přístup, sekce "Ukázka zdarma" se skryje a přepneme na všechny materiály
+  useEffect(() => {
+    if (hasMaterialsAccess && selectedTopicKey === '__free__') {
+      setSelectedTopicKey('all');
+    }
+  }, [hasMaterialsAccess, selectedTopicKey]);
 
   useEffect(() => {
     setVisibleLimit(8);
@@ -421,6 +428,11 @@ export default function LearningSheets() {
     return groups;
   }, [subjectGradeMaterials, subjectPracticeTopics, resolveMaterialTopicKey]);
 
+  const freeSampleCount = useMemo(
+    () => subjectGradeMaterials.filter((m) => Boolean(m.isFreeSample)).length,
+    [subjectGradeMaterials]
+  );
+
   const examPrepCount = useMemo(
     () => subjectGradeMaterials.filter((m) => Boolean(m.isExamPrep)).length,
     [subjectGradeMaterials]
@@ -476,7 +488,9 @@ export default function LearningSheets() {
   const filteredMaterials = useMemo(() => {
     const q = search.toLowerCase().trim();
     const list = subjectGradeMaterials.filter((m) => {
-      if (selectedTopicKey === '__exam__') {
+      if (selectedTopicKey === '__free__') {
+        if (!m.isFreeSample) return false;
+      } else if (selectedTopicKey === '__exam__') {
         if (!m.isExamPrep) return false;
       } else if (selectedTopicKey !== 'all') {
         if (resolveMaterialTopicKey(m) !== selectedTopicKey) return false;
@@ -734,6 +748,7 @@ export default function LearningSheets() {
 
   const activeTopicTitle = useMemo(() => {
     if (selectedTopicKey === 'all') return 'Všechny materiály';
+    if (selectedTopicKey === '__free__') return 'Ukázka zdarma';
     if (selectedTopicKey === '__exam__') return 'Příprava na přijímačky';
     return topicGroups.find((g) => g.key === selectedTopicKey)?.label || 'Materiály';
   }, [selectedTopicKey, topicGroups]);
@@ -1197,6 +1212,33 @@ export default function LearningSheets() {
                   </span>
                 </button>
 
+                {!hasMaterialsAccess && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTopicKey('__free__')}
+                    className={cn(
+                      'flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-colors shrink-0 cursor-pointer text-left',
+                      selectedTopicKey === '__free__'
+                        ? 'bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200/90'
+                        : 'text-emerald-800 hover:bg-emerald-50/60'
+                    )}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Sparkles
+                        size={15}
+                        className={cn(
+                          'shrink-0',
+                          freeSampleCount > 0 ? 'text-emerald-600' : 'text-emerald-400'
+                        )}
+                      />
+                      <span className="truncate">Ukázka zdarma</span>
+                    </span>
+                    <span className="text-sm font-bold text-emerald-600 shrink-0">
+                      {freeSampleCount}
+                    </span>
+                  </button>
+                )}
+
                 {topicGroups.map((group) => {
                   const active = selectedTopicKey === group.key;
                   return (
@@ -1299,7 +1341,15 @@ export default function LearningSheets() {
                   >
                     <span className="flex items-center justify-between gap-2 min-w-0 flex-1 pr-1">
                       <span className="flex items-center gap-2 min-w-0">
-                        {selectedTopicKey === '__exam__' ? (
+                        {selectedTopicKey === '__free__' ? (
+                          <Sparkles
+                            size={15}
+                            className={cn(
+                              'shrink-0',
+                              freeSampleCount > 0 ? 'text-emerald-600' : 'text-emerald-400'
+                            )}
+                          />
+                        ) : selectedTopicKey === '__exam__' ? (
                           <Star
                             size={15}
                             className={cn(
@@ -1323,9 +1373,11 @@ export default function LearningSheets() {
                       <span className="text-xs font-black text-gray-500 shrink-0">
                         {selectedTopicKey === 'all'
                           ? subjectGradeMaterials.length
-                          : selectedTopicKey === '__exam__'
-                            ? examPrepCount
-                            : (topicGroups.find((g) => g.key === selectedTopicKey)?.count ?? 0)}
+                          : selectedTopicKey === '__free__'
+                            ? freeSampleCount
+                            : selectedTopicKey === '__exam__'
+                              ? examPrepCount
+                              : (topicGroups.find((g) => g.key === selectedTopicKey)?.count ?? 0)}
                       </span>
                     </span>
                   </SelectTrigger>
@@ -1338,6 +1390,24 @@ export default function LearningSheets() {
                         </span>
                       </span>
                     </SelectItem>
+
+                    {!hasMaterialsAccess && (
+                      <SelectItem value="__free__" className="text-sm font-bold cursor-pointer py-2.5">
+                        <span className="flex items-center justify-between gap-3 w-full">
+                          <span className="flex items-center gap-2 text-emerald-800">
+                            <Sparkles
+                              size={14}
+                              className={cn(
+                                'shrink-0',
+                                freeSampleCount > 0 ? 'text-emerald-600' : 'text-emerald-400'
+                              )}
+                            />
+                            <span>Ukázka zdarma</span>
+                          </span>
+                          <span className="text-xs font-bold text-emerald-600">{freeSampleCount}</span>
+                        </span>
+                      </SelectItem>
+                    )}
 
                     <SelectItem value="__exam__" className="text-sm font-bold cursor-pointer py-2.5">
                       <span className="flex items-center justify-between gap-3 w-full">
@@ -1464,10 +1534,14 @@ export default function LearningSheets() {
                   <Sparkles size={28} className="mx-auto text-amber-500" />
                   <div className="space-y-1">
                     <p className="text-base font-bold text-[#0F1E36]">
-                      Žádné materiály neodpovídají filtru
+                      {selectedTopicKey === '__free__'
+                        ? 'Pro tento předmět zatím není dostupná ukázka zdarma'
+                        : 'Žádné materiály neodpovídají filtru'}
                     </p>
                     <p className="text-sm text-gray-500">
-                      Zkuste upravit hledaný výraz nebo zapnout více typů materiálů.
+                      {selectedTopicKey === '__free__'
+                        ? 'Zkus přepnout předmět nebo si zobraz všechny dostupné materiály.'
+                        : 'Zkuste upravit hledaný výraz nebo zapnout více typů materiálů.'}
                     </p>
                   </div>
                   <Button

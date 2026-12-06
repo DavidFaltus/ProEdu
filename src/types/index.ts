@@ -467,5 +467,6 @@ export interface ExistingMaterialItem {
 }
 
 export * from './bugReport';
+export * from './cermat';
 
 

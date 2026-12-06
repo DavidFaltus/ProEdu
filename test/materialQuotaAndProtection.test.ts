@@ -125,3 +125,30 @@ test('firestore.rules locks direct reads of learningSheets/chunks and protects m
   assert.ok(rules.includes('function isValidStudyProgress('));
   assert.ok(rules.includes('match /studyProgress/{subtopicId}'));
 });
+
+test('LearningSheets shows "Ukázka zdarma" section only for guest/free users (!hasMaterialsAccess)', () => {
+  const src = fs.readFileSync(path.resolve('src/pages/LearningSheets.tsx'), 'utf-8').replace(/\r\n/g, '\n');
+
+  assert.ok(
+    src.includes('const hasMaterialsAccess = isPremium || isCourseUser || isTeacher;'),
+    'LearningSheets must derive hasMaterialsAccess from isPremium || isCourseUser || isTeacher'
+  );
+  assert.ok(
+    src.includes("if (selectedTopicKey === '__free__') return 'Ukázka zdarma';"),
+    'LearningSheets must define activeTopicTitle for __free__'
+  );
+  assert.ok(
+    src.includes("if (selectedTopicKey === '__free__') {\n        if (!m.isFreeSample) return false;"),
+    'LearningSheets must filter __free__ section by m.isFreeSample'
+  );
+  assert.ok(
+    src.includes("if (hasMaterialsAccess && selectedTopicKey === '__free__') {\n      setSelectedTopicKey('all');"),
+    'LearningSheets must reset __free__ filter when user gains paid/teacher access'
+  );
+
+  // Both desktop sidebar button and mobile dropdown SelectItem must be gated behind !hasMaterialsAccess
+  const desktopGate = src.includes("{!hasMaterialsAccess && (\n                  <button\n                    type=\"button\"\n                    onClick={() => setSelectedTopicKey('__free__')}");
+  const mobileGate = src.includes('{!hasMaterialsAccess && (\n                      <SelectItem value="__free__"');
+  assert.ok(desktopGate, 'Desktop sidebar "Ukázka zdarma" button must render only when !hasMaterialsAccess');
+  assert.ok(mobileGate, 'Mobile dropdown "Ukázka zdarma" item must render only when !hasMaterialsAccess');
+});

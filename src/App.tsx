@@ -11,7 +11,7 @@ import BugReportButton from './components/common/BugReportButton';
 import LiveLessonNotificationWatcher from './components/LiveLessonNotificationWatcher';
 import ErrorBoundary from './components/ErrorBoundary';
 import { Menu, X, LayoutDashboard, Bell, Lock, LogIn, ShieldCheck } from 'lucide-react';
-import { BrainPinkIcon, MaterialYellowIcon, BookCyanIcon, CapIcon, StarYellowIcon, JokerBlueIcon } from './components/common/CustomIcon';
+import { BrainPinkIcon, MaterialYellowIcon, BookCyanIcon, CapIcon, StarYellowIcon, JokerBlueIcon, SurveyBlueIcon } from './components/common/CustomIcon';
 import { useNotifications } from './hooks/useNotifications';
 import NotificationPopover from './components/NotificationPopover';
 import { cn } from './lib/utils';
@@ -37,9 +37,13 @@ const TodoPage = React.lazy(() => import('./pages/TodoPage'));
 const Settings = React.lazy(() => import('./pages/Settings'));
 const StudyView = React.lazy(() => import('./pages/StudyView'));
 const PracticeSession = React.lazy(() => import('./pages/PracticeSession'));
+const CermatTestsHub = React.lazy(() => import('./pages/CermatTestsHub'));
+const CermatTestRunner = React.lazy(() => import('./pages/CermatTestRunner'));
+const CermatTestResult = React.lazy(() => import('./pages/CermatTestResult'));
 const Terms = React.lazy(() => import('./pages/Terms'));
 const PrivacyPolicy = React.lazy(() => import('./pages/PrivacyPolicy'));
 const ShippingAndPayment = React.lazy(() => import('./pages/ShippingAndPayment'));
+const RecurringPayments = React.lazy(() => import('./pages/RecurringPayments'));
 const PaymentResult = React.lazy(() => import('./pages/PaymentResult'));
 
 import Footer from './components/common/Footer';
@@ -139,6 +143,12 @@ function AppContent() {
       path: '/practice',
       icon: BrainPinkIcon,
       active: location.pathname.startsWith('/practice')
+    },
+    {
+      label: 'Testy',
+      path: '/testy',
+      icon: SurveyBlueIcon,
+      active: location.pathname.startsWith('/testy')
     },
     {
       label: 'Materiály',
@@ -305,6 +315,9 @@ function AppContent() {
               {/* Procvičování & Materiály & Výuka */}
               <Route path="/practice" element={<Practice />} />
               <Route path="/practice/session/:subtopicId" element={<PracticeSession />} />
+              <Route path="/testy" element={<CermatTestsHub />} />
+              <Route path="/testy/:testId" element={<CermatTestRunner />} />
+              <Route path="/testy/:testId/vysledek" element={<CermatTestResult />} />
               <Route path="/learning" element={<LearningSheets />} />
               <Route path="/statistics" element={<Statistics />} />
               <Route path="/statistiky" element={<Navigate to="/statistics" replace />} />
@@ -362,6 +375,8 @@ function AppContent() {
               <Route path="/terms" element={<Terms />} />
               <Route path="/podminky" element={<Terms />} />
               <Route path="/doprava-a-platba" element={<ShippingAndPayment />} />
+              <Route path="/pravidla-opakovanych-plateb" element={<RecurringPayments />} />
+              <Route path="/opakovane-platby" element={<RecurringPayments />} />
               <Route path="/gdpr" element={<PrivacyPolicy />} />
               <Route path="/privacy" element={<PrivacyPolicy />} />
 
@@ -398,7 +413,7 @@ function AppContent() {
           </React.Suspense>
         </div>
 
-        {!location.pathname.startsWith('/practice/session') && (
+        {!location.pathname.startsWith('/practice/session') && !/^\/testy\/[^/]+$/.test(location.pathname) && (
           <div className="pb-[calc(env(safe-area-inset-bottom,0px)+4.5rem)] md:pb-0">
             <Footer />
           </div>
@@ -406,7 +421,7 @@ function AppContent() {
       </main>
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-gray-200/80 px-1.5 py-1 pb-[calc(env(safe-area-inset-bottom,0px)+0.35rem)] flex items-center justify-around shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-gray-200/80 px-1 py-1 pb-[calc(env(safe-area-inset-bottom,0px)+0.35rem)] flex items-center justify-around shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
         {navItems.map((item) => {
           const Icon = item.icon;
           return (
@@ -415,7 +430,7 @@ function AppContent() {
               to={item.path}
               onClick={() => trackSectionClick(`mobile_nav_${item.label}`, item.path)}
               className={cn(
-                "flex-1 min-w-0 flex flex-col items-center justify-center py-1 px-1 rounded-2xl transition-all relative select-none",
+                "flex-1 min-w-0 self-stretch flex flex-col items-center justify-start py-1 px-0.5 rounded-2xl transition-all relative select-none",
                 item.active 
                   ? "text-[#1E1B18] font-black" 
                   : "text-gray-500 hover:text-gray-900 font-bold"
@@ -427,7 +442,7 @@ function AppContent() {
               )}>
                 <Icon size={19} />
               </div>
-              <span className="text-[10px] tracking-tight leading-none mt-1 truncate max-w-full">
+              <span className="text-[8.5px] min-[410px]:text-[9.5px] tracking-[-0.02em] leading-[1.15] text-center mt-0.5 max-w-full line-clamp-2">
                 {item.label}
               </span>
               {item.locked && (

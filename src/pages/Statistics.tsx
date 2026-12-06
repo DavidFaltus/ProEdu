@@ -57,13 +57,85 @@ import {
   STATS_THRESHOLDS
 } from '../services/statisticsService';
 
+const LOCKED_PREVIEW_SECONDARY_RECS = [
+  {
+    id: 'preview-rec-1',
+    badge: 'K procvičení',
+    minutes: 8,
+    title: 'Shoda podmětu s přísudkem',
+    reason: 'Český jazyk • Pravopis — poslední pokus 65 %, zbývá krůček ke zvládnutí.'
+  },
+  {
+    id: 'preview-rec-2',
+    badge: 'Upevnění',
+    minutes: 6,
+    title: 'Procenta a slovní úlohy',
+    reason: 'Matematika • Poměry a procenta — časté téma v přijímacích testech CERMAT.'
+  }
+] as const;
+
+const LOCKED_PREVIEW_STREAK_DAYS = [
+  { label: 'Po', active: true },
+  { label: 'Út', active: true },
+  { label: 'St', active: true },
+  { label: 'Čt', active: false },
+  { label: 'Pá', active: true },
+  { label: 'So', active: true },
+  { label: 'Ne', active: true }
+] as const;
+
+const LOCKED_PREVIEW_TREND_POINTS = [
+  { label: 'Po', x: 14, y: 42, pct: 58 },
+  { label: 'Út', x: 56, y: 36, pct: 64 },
+  { label: 'St', x: 98, y: 39, pct: 61 },
+  { label: 'Čt', x: 140, y: 28, pct: 72 },
+  { label: 'Pá', x: 182, y: 23, pct: 77 },
+  { label: 'So', x: 224, y: 18, pct: 82 },
+  { label: 'Ne', x: 266, y: 14, pct: 86 }
+] as const;
+
+const LOCKED_PREVIEW_TOPICS = [
+  {
+    id: 'preview-topic-1',
+    subject: 'Matematika',
+    title: 'Lineární rovnice se zlomky',
+    status: 'K doučení',
+    dotClass: 'bg-rose-500',
+    badgeClass: 'bg-rose-50 text-rose-800 border-rose-200',
+    attempts: '3 pokusy',
+    pct: '58 %'
+  },
+  {
+    id: 'preview-topic-2',
+    subject: 'Čeština',
+    title: 'Shoda podmětu s přísudkem',
+    status: 'Skoro to máš',
+    dotClass: 'bg-[#2B44B8]',
+    badgeClass: 'bg-blue-50 text-brand-blue border-blue-200',
+    attempts: '4 pokusy',
+    pct: '72 %'
+  },
+  {
+    id: 'preview-topic-3',
+    subject: 'Čeština',
+    title: 'Slovotvorba a stavba slova',
+    status: 'Zvládnuto',
+    dotClass: 'bg-emerald-500',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    attempts: '5 pokusů',
+    pct: '88 %'
+  }
+] as const;
+
 export default function Statistics() {
   const { user, profile, isPremium, isCourseUser, isTeacher, streak, openAuthModal } = useAuth();
   const navigate = useNavigate();
   const hasStatsAccess = isPremium || isCourseUser || isTeacher;
 
   const [loading, setLoading] = useState(true);
-  const [isPaywallDismissed, setIsPaywallDismissed] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [isPaywallOpen, setIsPaywallOpen] = useState(false);
   const [rawData, setRawData] = useState<Awaited<ReturnType<typeof fetchStudentRawStatisticsData>> | null>(null);
 
   // 3.1 Filtry: Výchozí hodnoty Vše a 7 dní. Ukládají se do localStorage per uživatel.
@@ -118,18 +190,27 @@ export default function Statistics() {
       if (!user?.uid || !hasStatsAccess) {
         if (isMounted) {
           setRawData(null);
+          setLoadError(null);
           setLoading(false);
         }
         return;
       }
       setLoading(true);
+      setLoadError(null);
       try {
         const res = await fetchStudentRawStatisticsData(user.uid);
         if (isMounted) {
           setRawData(res);
+          setLoadError(null);
         }
       } catch (err) {
         console.error('Failed to load statistics data:', err);
+        if (isMounted) {
+          setRawData(null);
+          setLoadError(
+            'Nepodařilo se načíst tvá data ze statistik. Zkontroluj připojení k internetu nebo to zkus znovu.'
+          );
+        }
       } finally {
         if (isMounted) {
           setLoading(false);
@@ -140,7 +221,7 @@ export default function Statistics() {
     return () => {
       isMounted = false;
     };
-  }, [user?.uid, hasStatsAccess]);
+  }, [user?.uid, hasStatsAccess, reloadNonce]);
 
   // Načtení todos pro studijní plánovač
   useEffect(() => {
@@ -254,36 +335,447 @@ export default function Statistics() {
   }
 
   if (!hasStatsAccess) {
+    const previewTrendPath = LOCKED_PREVIEW_TREND_POINTS.map(
+      (pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`
+    ).join(' ');
+
     return (
-      <div className="max-w-3xl mx-auto py-8 sm:py-12">
-        <Card className="p-6 sm:p-12 rounded-[2.5rem] border border-gray-200/80 bg-white text-center space-y-5 shadow-sm max-w-2xl mx-auto">
-          <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto shadow-xs">
-            <Lock size={28} />
+      <div className="space-y-6 md:space-y-8 pb-16">
+        {/* Crisp & active page header */}
+        <section className="text-center space-y-3.5 max-w-3xl mx-auto">
+          <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-playful text-gray-700 tracking-tight leading-tight">
+            Moje statistiky
+          </h1>
+          <p className="text-sm sm:text-base md:text-lg text-gray-500 font-medium leading-relaxed max-w-2xl mx-auto">
+            Podrobný přehled tvé úspěšnosti, zvládnutí témat k přijímačkám a konkrétní další kroky pro maximální skóre.
+          </p>
+        </section>
+
+        {/* Locked preview zone (starts right below subtitle, including filters) */}
+        <div className="relative max-h-[680px] sm:max-h-[740px] overflow-hidden rounded-[2rem]">
+          {/* Grayed-out, blurred, non-interactive static illustrative preview */}
+          <div
+            aria-hidden="true"
+            inert={true}
+            className="grayscale blur-[2px] opacity-60 pointer-events-none select-none space-y-5 p-1 sm:p-2"
+          >
+            {/* Disabled Subject & Period filter pills */}
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <div className="bg-white p-1 rounded-2xl border border-gray-200/90 shadow-2xs flex items-center gap-1">
+                {(['Vše', 'Matematika', 'Čeština'] as const).map((subj, idx) => (
+                  <button
+                    key={subj}
+                    type="button"
+                    disabled
+                    tabIndex={-1}
+                    className={cn(
+                      'px-3.5 sm:px-4 py-1.5 min-h-[36px] rounded-xl text-xs font-bold',
+                      idx === 0 ? 'bg-[#1E1B18] text-white shadow-xs' : 'text-gray-600'
+                    )}
+                  >
+                    {subj}
+                  </button>
+                ))}
+              </div>
+
+              <div className="bg-white p-1 rounded-2xl border border-gray-200/90 shadow-2xs flex items-center gap-1">
+                {(['7 dní', '30 dní', 'Celá historie'] as const).map((period, idx) => (
+                  <button
+                    key={period}
+                    type="button"
+                    disabled
+                    tabIndex={-1}
+                    className={cn(
+                      'px-3.5 sm:px-4 py-1.5 min-h-[36px] rounded-xl text-xs font-bold',
+                      idx === 0 ? 'bg-[#F5C400] text-[#1E1B18] shadow-xs' : 'text-gray-600'
+                    )}
+                  >
+                    {period}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Tvůj další krok preview */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-lg sm:text-xl font-black text-[#0F2942] tracking-tight">
+                  Tvůj další krok
+                </div>
+                <span className="text-xs font-bold text-gray-500 hidden sm:inline">
+                  Vygenerováno z analýzy tvých odpovědí
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                {/* Main top recommendation card */}
+                <Card className="lg:col-span-7 rounded-[2rem] border border-amber-200/90 bg-gradient-to-br from-amber-50/60 via-white to-[#FAF7F0] p-5 sm:p-6 shadow-md flex flex-col justify-between gap-4 relative overflow-hidden">
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-200/80">
+                          Top doporučení
+                        </span>
+                        <span className="text-xs font-bold text-gray-500">
+                          Matematika • Rovnice a nerovnice
+                        </span>
+                      </div>
+                      <span className="text-xs font-black px-2.5 py-0.5 rounded-full bg-white text-gray-700 border border-gray-200/80 shadow-2xs shrink-0">
+                        ~10 min
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="text-xl sm:text-2xl font-black text-[#0F2942] leading-tight">
+                        Lineární rovnice se zlomky
+                      </div>
+                      <p className="text-xs sm:text-sm text-gray-600 font-medium leading-relaxed">
+                        V posledních 2 pokusech jsi dosáhl(a) 58 %. Krátké procvičení úprav zlomků ti přinese nejrychlejší posun k přijímačkám.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="pt-1 flex flex-wrap items-center gap-3">
+                    <span className="h-10 px-5 rounded-xl bg-[#0F2942] text-white font-black text-xs sm:text-sm inline-flex items-center gap-2">
+                      <Play size={14} className="fill-current" />
+                      <span>Procvičit</span>
+                    </span>
+                    <span className="h-10 px-4 rounded-xl border border-gray-200 bg-white text-[#0F2942] font-bold text-xs sm:text-sm inline-flex items-center gap-2">
+                      <BookOpen size={14} />
+                      <span>Nejdřív teorie</span>
+                    </span>
+                  </div>
+                </Card>
+
+                {/* Two secondary recommendation cards */}
+                <div className="lg:col-span-5 flex flex-col gap-3">
+                  {LOCKED_PREVIEW_SECONDARY_RECS.map((rec) => (
+                    <Card
+                      key={rec.id}
+                      className="p-4 rounded-[1.5rem] border border-gray-200/80 bg-white shadow-2xs flex-1 flex flex-col justify-between gap-2.5"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-gray-100 text-gray-700">
+                            {rec.badge}
+                          </span>
+                          <span className="text-[11px] text-gray-400 font-medium">
+                            ~{rec.minutes} min
+                          </span>
+                        </div>
+                        <div className="font-black text-sm text-[#0F2942] leading-snug line-clamp-1">
+                          {rec.title}
+                        </div>
+                        <p className="text-xs text-gray-500 line-clamp-1 leading-relaxed">
+                          {rec.reason}
+                        </p>
+                      </div>
+                      <div className="pt-2 flex items-center justify-between gap-2 border-t border-gray-100">
+                        <span className="text-[11px] font-bold text-brand-blue inline-flex items-center gap-1">
+                          <Calendar size={12} />
+                          <span>Přidat do studijního plánu</span>
+                        </span>
+                        <span className="rounded-xl bg-[#F5C400] text-[#1E1B18] font-black text-xs h-7 px-3 inline-flex items-center">
+                          Procvičit
+                        </span>
+                      </div>
+                    </Card>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* KPI summary cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+              <Card className="p-4 sm:p-5 rounded-[1.75rem] border border-gray-200/80 bg-white shadow-2xs flex flex-col justify-between gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-400">
+                    Úspěšnost
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    <TrendingUp size={11} />
+                    <span>+6 %</span>
+                  </span>
+                </div>
+                <div className="text-3xl sm:text-4xl font-black text-[#0F2942] tracking-tight">
+                  78 %
+                </div>
+                <p className="text-[11px] text-gray-500 font-medium border-t border-gray-100 pt-2">
+                  Průměr za posledních 7 dní
+                </p>
+              </Card>
+
+              <Card className="p-4 sm:p-5 rounded-[1.75rem] border border-gray-200/80 bg-white shadow-2xs flex flex-col justify-between gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-400">
+                    Dokončená cvičení
+                  </span>
+                  <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-blue-50 text-brand-blue border border-blue-200">
+                    186 / 238
+                  </span>
+                </div>
+                <div className="text-3xl sm:text-4xl font-black text-[#0F2942] tracking-tight">
+                  24
+                </div>
+                <p className="text-[11px] text-gray-500 font-medium border-t border-gray-100 pt-2">
+                  Splněné sady v aktuálním období
+                </p>
+              </Card>
+
+              <Card className="p-4 sm:p-5 rounded-[1.75rem] border border-gray-200/80 bg-white shadow-2xs flex flex-col justify-between gap-2.5">
+                <span className="text-[11px] font-black uppercase tracking-wider text-gray-400">
+                  Série dní
+                </span>
+                <div className="flex items-center gap-2">
+                  <Flame size={24} className="text-amber-500 shrink-0" />
+                  <span className="text-3xl sm:text-4xl font-black text-[#0F2942] tracking-tight">
+                    6 dní
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-1 border-t border-gray-100 pt-2">
+                  {LOCKED_PREVIEW_STREAK_DAYS.map((day) => (
+                    <span
+                      key={day.label}
+                      className={cn(
+                        'w-5 h-5 rounded-full flex items-center justify-center text-[9px] font-bold',
+                        day.active
+                          ? 'bg-emerald-500 text-white'
+                          : 'bg-gray-100 text-gray-400 border border-gray-200/60'
+                      )}
+                    >
+                      {day.active ? '✓' : '•'}
+                    </span>
+                  ))}
+                </div>
+              </Card>
+
+              <Card className="p-4 sm:p-5 rounded-[1.75rem] border border-gray-200/80 bg-white shadow-2xs flex flex-col justify-between gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-400">
+                    Zvládnutá témata
+                  </span>
+                  <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
+                </div>
+                <div>
+                  <div className="text-3xl sm:text-4xl font-black text-[#0F2942] tracking-tight">
+                    9 <span className="text-lg text-gray-400 font-bold">z 16</span>
+                  </div>
+                  <div className="w-full bg-gray-100 h-1.5 rounded-full overflow-hidden mt-2">
+                    <div className="bg-brand-blue h-full rounded-full w-[56%]" />
+                  </div>
+                </div>
+                <p className="text-[11px] text-gray-500 font-medium border-t border-gray-100 pt-2">
+                  Úspěšnost alespoň 80 %
+                </p>
+              </Card>
+            </div>
+
+            {/* Progress trend chart + CERMAT Topic Mastery map preview */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+              {/* Illustrative progress trend chart card */}
+              <Card className="lg:col-span-7 p-5 rounded-[2rem] border border-gray-200/80 bg-white shadow-2xs gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-base font-black text-[#0F2942]">
+                    <TrendingUp size={18} className="text-emerald-600" />
+                    <span>Vývoj v čase</span>
+                  </div>
+                  <div className="flex items-center gap-3 text-[10px] font-bold">
+                    <span className="inline-flex items-center gap-1 text-emerald-700">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      <span>80 %+</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-brand-blue">
+                      <span className="w-2 h-2 rounded-full bg-[#2B44B8]" />
+                      <span>50–79 %</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-rose-700">
+                      <span className="w-2 h-2 rounded-full bg-rose-500" />
+                      <span>&lt; 50 %</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="relative w-full h-36 rounded-xl overflow-hidden border border-gray-100">
+                  <div className="absolute inset-0 flex flex-col">
+                    <div className="h-[22%] bg-emerald-50/60 border-b border-dashed border-emerald-200" />
+                    <div className="h-[34%] bg-blue-50/40 border-b border-dashed border-blue-200" />
+                    <div className="h-[44%] bg-rose-50/35" />
+                  </div>
+                  <svg
+                    viewBox="0 0 280 100"
+                    className="relative z-10 w-full h-full"
+                    preserveAspectRatio="none"
+                  >
+                    <path
+                      d={previewTrendPath}
+                      fill="none"
+                      stroke="#2B44B8"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    {LOCKED_PREVIEW_TREND_POINTS.map((pt) => (
+                      <circle
+                        key={pt.label}
+                        cx={pt.x}
+                        cy={pt.y}
+                        r="4"
+                        fill={pt.pct >= 80 ? '#10B981' : '#2B44B8'}
+                        stroke="#FFFFFF"
+                        strokeWidth="1.5"
+                      />
+                    ))}
+                  </svg>
+                </div>
+
+                <div className="flex items-center justify-between text-[10px] font-bold text-gray-400 px-1">
+                  {LOCKED_PREVIEW_TREND_POINTS.map((pt) => (
+                    <span key={pt.label}>{pt.label}</span>
+                  ))}
+                </div>
+              </Card>
+
+              {/* CERMAT Topic Mastery map preview rows */}
+              <Card className="lg:col-span-5 p-5 rounded-[2rem] border border-gray-200/80 bg-white shadow-2xs gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-base font-black text-[#0F2942]">
+                    <Layers size={18} className="text-brand-blue" />
+                    <span>Mapa témat CERMAT</span>
+                  </div>
+                  <span className="text-[11px] font-bold text-gray-400">Přehled</span>
+                </div>
+
+                <div className="divide-y divide-gray-100">
+                  {LOCKED_PREVIEW_TOPICS.map((topic) => (
+                    <div key={topic.id} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={cn('w-2 h-2 rounded-full shrink-0', topic.dotClass)} />
+                          <span className={cn('text-[10px] font-black px-2 py-0.5 rounded-full border', topic.badgeClass)}>
+                            {topic.status}
+                          </span>
+                          <span className="text-[10px] font-bold text-gray-400 uppercase">
+                            {topic.subject}
+                          </span>
+                        </div>
+                        <div className="font-bold text-xs sm:text-sm text-[#1E1B18] truncate">
+                          {topic.title}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-black text-[#0F2942]">{topic.pct}</div>
+                        <div className="text-[10px] text-gray-400 font-medium">{topic.attempts}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            </div>
+          </div>
+
+          {/* Smooth bottom gradient fade-out into page background */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none bg-gradient-to-t from-[#FAF6EE] via-[#FAF6EE]/85 to-transparent h-36 sm:h-44 absolute inset-x-0 bottom-0 z-10"
+          />
+
+          {/* Centered crisp lock overlay card */}
+          <div className="absolute inset-0 z-20 flex items-center justify-center p-4 sm:p-6 pointer-events-none">
+            <Card className="pointer-events-auto w-full max-w-md sm:max-w-lg rounded-[2rem] border border-amber-200/80 bg-white/95 backdrop-blur-md p-6 sm:p-8 text-center shadow-[0_20px_60px_-15px_rgba(15,41,66,0.18)] gap-4 sm:gap-5">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-amber-100/90 border border-amber-200/80 text-amber-800 flex items-center justify-center mx-auto shadow-xs">
+                <Lock size={26} />
+              </div>
+
+              <div className="space-y-2 max-w-md mx-auto">
+                <h2 className="text-xl sm:text-2xl font-display font-black text-[#1E1B18] leading-snug">
+                  Odemkni detailní statistiky pokroku
+                </h2>
+                <p className="text-gray-600 text-xs sm:text-sm font-medium leading-relaxed">
+                  Detailní přehled úspěšnosti, mapa témat CERMAT a chytrá doporučení na míru jsou dostupné v rámci předplatného ProEdu Premium nebo aktivních kurzů.
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 sm:gap-3 pt-1">
+                {!user ? (
+                  <>
+                    <Button
+                      onClick={openAuthModal}
+                      className="rounded-xl bg-[#1E1B18] hover:bg-[#332f2b] text-white font-black px-6 h-11 cursor-pointer shadow-sm"
+                    >
+                      Přihlásit se / Registrovat
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => setIsPaywallOpen(true)}
+                      className="rounded-xl border-amber-300 bg-amber-50/70 hover:bg-amber-100/80 text-[#1E1B18] font-bold h-11 px-5 cursor-pointer"
+                    >
+                      Zobrazit Premium
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      onClick={() => setIsPaywallOpen(true)}
+                      className="rounded-xl bg-[#F5C400] hover:bg-[#e0b400] text-[#1E1B18] border-b-2 border-[#C29B00] font-black px-6 h-11 cursor-pointer shadow-sm"
+                    >
+                      Odemknout Premium
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => navigate('/courses')}
+                      className="rounded-xl border-gray-300 bg-white hover:bg-gray-50 text-[#1E1B18] font-bold h-11 px-5 cursor-pointer"
+                    >
+                      Zobrazit kurzy
+                    </Button>
+                  </>
+                )}
+              </div>
+            </Card>
+          </div>
+        </div>
+
+        <UnifiedPaywallModal
+          isOpen={!hasStatsAccess && isPaywallOpen}
+          onClose={() => setIsPaywallOpen(false)}
+          type="premium"
+          description="Kompletní rozbor úspěšnosti, mapa témat CERMAT k přijímačkám, spojnicový graf vývoje a chytrá doporučení na míru jsou k dispozici v rámci předplatného ProEdu Premium."
+        />
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="space-y-6 md:space-y-8 pb-16">
+        <section className="text-center space-y-3.5 max-w-3xl mx-auto">
+          <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-playful text-gray-700 tracking-tight leading-tight">
+            Moje statistiky
+          </h1>
+        </section>
+
+        <Card
+          role="alert"
+          className="max-w-2xl mx-auto p-6 sm:p-10 rounded-[2rem] border border-rose-200/80 bg-white text-center space-y-5 shadow-sm"
+        >
+          <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200/80 flex items-center justify-center mx-auto shadow-2xs">
+            <AlertTriangle size={26} />
           </div>
           <div className="space-y-2 max-w-md mx-auto">
-            <h1 className="text-2xl sm:text-3xl font-display font-black text-[#1E1B18]">
-              Statistiky a analýza pokroku vyžadují Premium
-            </h1>
-            <p className="text-gray-600 text-sm sm:text-base font-medium leading-relaxed">
-              Detailní přehled úspěšnosti, mapa témat CERMAT k přijímačkám a chytrá doporučení na míru jsou dostupné pro držitele předplatného ProEdu Premium nebo zapsané studenty kurzů.
+            <h2 className="text-xl sm:text-2xl font-display font-black text-[#0F2942]">
+              Statistiky se nepodařilo načíst
+            </h2>
+            <p className="text-sm text-gray-600 font-medium leading-relaxed">
+              {loadError}
             </p>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            {!user ? (
-              <Button
-                onClick={openAuthModal}
-                className="rounded-xl bg-[#1E1B18] text-white font-black px-6 h-11 cursor-pointer"
-              >
-                Přihlásit se / Registrovat
-              </Button>
-            ) : (
-              <Button
-                onClick={() => setIsPaywallDismissed(false)}
-                className="rounded-xl bg-[#B9D8FC] hover:bg-[#A3CCFA] text-[#0F2942] border border-blue-200/80 font-black px-6 h-11 cursor-pointer"
-              >
-                Odemknout Premium
-              </Button>
-            )}
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <Button
+              onClick={() => setReloadNonce((prev) => prev + 1)}
+              className="rounded-xl bg-[#0F2942] hover:bg-[#1E1B18] text-white font-black px-6 h-11 cursor-pointer inline-flex items-center gap-2"
+            >
+              <RotateCcw size={15} />
+              <span>Zkusit znovu</span>
+            </Button>
             <Button
               variant="outline"
               onClick={() => navigate('/practice')}
@@ -293,17 +785,6 @@ export default function Statistics() {
             </Button>
           </div>
         </Card>
-
-        {/* Sjednocený Paywall modal se zešedlým pozadím pro uživatele bez Premium */}
-        <UnifiedPaywallModal
-          isOpen={!hasStatsAccess && !isPaywallDismissed}
-          onClose={() => {
-            setIsPaywallDismissed(true);
-            navigate('/practice');
-          }}
-          type="premium"
-          description="Kompletní rozbor úspěšnosti, mapa témat CERMAT k přijímačkám, spojnicový graf vývoje a chytrá doporučení na míru jsou k dispozici v rámci předplatného ProEdu Premium."
-        />
       </div>
     );
   }

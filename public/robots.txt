@@ -2,6 +2,7 @@
 User-agent: *
 Allow: /
 Allow: /practice
+Allow: /testy
 Allow: /courses
 Allow: /courses/
 Allow: /learning
@@ -25,6 +26,7 @@ Disallow: /reset-password
 Disallow: /student
 Disallow: /dashboard
 Disallow: /test/
+Disallow: /testy/
 Disallow: /review/
 Disallow: /study/
 Disallow: /practice/session/

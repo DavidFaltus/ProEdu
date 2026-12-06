@@ -471,6 +471,10 @@ export default function Settings() {
           Obchodní podmínky
         </Link>
         <span>•</span>
+        <Link to="/pravidla-opakovanych-plateb" className="hover:text-gray-700 hover:underline">
+          Pravidla opakovaných plateb
+        </Link>
+        <span>•</span>
         <Link to="/gdpr" className="hover:text-gray-700 hover:underline">
           Zásady ochrany osobních údajů (GDPR)
         </Link>

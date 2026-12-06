@@ -468,6 +468,183 @@ describe('P2 Firestore Rules & Schema Reconciliation (SEC-29, SEC-31, SEC-33, SE
     );
   });
 
+  test('activePracticeSessions allows >100 up to 500 questions, denies >500, and allows updating legacy userId docs without spoofing', async () => {
+    const now = Timestamp.now();
+    const sDb = freeDb('student_free');
+
+    // (a) Large subtopic with 120 questions (previously failed at >100 cap) SUCCEEDS on create and update
+    const largeSessionId = 'student_free_sub_large_120';
+    const largeRef = doc(sDb, 'activePracticeSessions', largeSessionId);
+    const qIds120 = Array.from({ length: 120 }, (_, i) => `q_${i + 1}`);
+    const answers105: Record<string, { isCorrect: boolean }> = {};
+    for (let i = 0; i < 105; i++) {
+      answers105[String(i)] = { isCorrect: i % 2 === 0 };
+    }
+
+    await assertSucceeds(
+      setDoc(largeRef, {
+        studentId: 'student_free',
+        subtopicId: 'sub_large_120',
+        topicId: 'top_big',
+        subjectId: 'Matematika',
+        questionIds: qIds120,
+        currentIndex: 105,
+        answeredCount: 105,
+        totalCount: 120,
+        answersMap: answers105,
+        openInputs: {},
+        showHintMap: {},
+        bookmarkedIndices: [0, 119],
+        updatedAt: now,
+      })
+    );
+
+    // Exact boundary of 500 questions SUCCEEDS
+    const maxSessionRef = doc(sDb, 'activePracticeSessions', 'student_free_sub_max_500');
+    const qIds500 = Array.from({ length: 500 }, (_, i) => `q_${i + 1}`);
+    await assertSucceeds(
+      setDoc(maxSessionRef, {
+        studentId: 'student_free',
+        subtopicId: 'sub_max_500',
+        topicId: 'top_big',
+        subjectId: 'Matematika',
+        questionIds: qIds500,
+        currentIndex: 0,
+        answeredCount: 0,
+        totalCount: 500,
+        answersMap: {},
+        openInputs: {},
+        showHintMap: {},
+        bookmarkedIndices: [],
+        updatedAt: now,
+      })
+    );
+
+    // Exceeding 500 questions (501 questionIds or totalCount 501) is DENIED
+    const overSessionRef = doc(sDb, 'activePracticeSessions', 'student_free_sub_over_501');
+    const qIds501 = Array.from({ length: 501 }, (_, i) => `q_${i + 1}`);
+    await assertFails(
+      setDoc(overSessionRef, {
+        studentId: 'student_free',
+        subtopicId: 'sub_over_501',
+        topicId: 'top_big',
+        subjectId: 'Matematika',
+        questionIds: qIds501,
+        currentIndex: 0,
+        answeredCount: 0,
+        totalCount: 501,
+        answersMap: {},
+        openInputs: {},
+        showHintMap: {},
+        bookmarkedIndices: [],
+        updatedAt: now,
+      })
+    );
+    await assertFails(
+      updateDoc(maxSessionRef, {
+        totalCount: 501,
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // (b) Legacy activePracticeSessions doc with userId: full-replace setDoc omitting userId SUCCEEDS, while spoofing userId is DENIED
+    const legacySessionId = 'student_free_sub_legacy_uid';
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'activePracticeSessions', legacySessionId), {
+        studentId: 'student_free',
+        userId: 'student_free',
+        subtopicId: 'sub_legacy_uid',
+        topicId: 'top_1',
+        subjectId: 'Čeština',
+        questionIds: ['q1', 'q2', 'q3'],
+        currentIndex: 0,
+        answeredCount: 0,
+        totalCount: 3,
+        answersMap: {},
+        openInputs: {},
+        showHintMap: {},
+        bookmarkedIndices: [],
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    const legacyRef = doc(sDb, 'activePracticeSessions', legacySessionId);
+
+    // Full-replace setDoc without userId SUCCEEDS for owning student
+    await assertSucceeds(
+      setDoc(legacyRef, {
+        studentId: 'student_free',
+        subtopicId: 'sub_legacy_uid',
+        topicId: 'top_1',
+        subjectId: 'Čeština',
+        questionIds: ['q1', 'q2', 'q3'],
+        currentIndex: 1,
+        answeredCount: 1,
+        totalCount: 3,
+        answersMap: { '0': { isCorrect: true } },
+        openInputs: {},
+        showHintMap: {},
+        bookmarkedIndices: [],
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // Keeping own userId also SUCCEEDS
+    await assertSucceeds(
+      setDoc(legacyRef, {
+        studentId: 'student_free',
+        userId: 'student_free',
+        subtopicId: 'sub_legacy_uid',
+        topicId: 'top_1',
+        subjectId: 'Čeština',
+        questionIds: ['q1', 'q2', 'q3'],
+        currentIndex: 2,
+        answeredCount: 2,
+        totalCount: 3,
+        answersMap: { '0': { isCorrect: true }, '1': { isCorrect: false } },
+        openInputs: {},
+        showHintMap: {},
+        bookmarkedIndices: [],
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // Spoofing userId to another UID via setDoc or updateDoc is DENIED
+    await assertFails(
+      setDoc(legacyRef, {
+        studentId: 'student_free',
+        userId: 'other_student',
+        subtopicId: 'sub_legacy_uid',
+        topicId: 'top_1',
+        subjectId: 'Čeština',
+        questionIds: ['q1', 'q2', 'q3'],
+        currentIndex: 2,
+        answeredCount: 2,
+        totalCount: 3,
+        answersMap: { '0': { isCorrect: true }, '1': { isCorrect: false } },
+        openInputs: {},
+        showHintMap: {},
+        bookmarkedIndices: [],
+        updatedAt: Timestamp.now(),
+      })
+    );
+    await assertFails(
+      updateDoc(legacyRef, {
+        userId: 'other_student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // Changing studentId is DENIED
+    await assertFails(
+      updateDoc(legacyRef, {
+        studentId: 'other_student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+  });
+
   test('SEC-29 (7/8): questionInquiries enforces 2000-char comment cap', async () => {
     const now = Timestamp.now();
 
@@ -500,6 +677,505 @@ describe('P2 Firestore Rules & Schema Reconciliation (SEC-29, SEC-31, SEC-33, SE
         isReadByStudent: false,
         senderRole: 'student',
         createdAt: now,
+      })
+    );
+  });
+
+  test('questionInquiries multi-turn rules: v2 create, strict append-only student follow-up, anti-spoofing, caps & teacher migration', async () => {
+    const now = Timestamp.now();
+    const sDb = premiumDb('student_thread');
+    const otherStudentDb = premiumDb('student_other');
+    const tDb = teacherDb('teacher_1');
+
+    // 1. Student creates v2 inquiry with optional metadata, messages: [], isReadByStudent: true, isReadByTeacher: false
+    const v2Ref = doc(sDb, 'questionInquiries', 'inq_v2');
+    await assertSucceeds(
+      setDoc(v2Ref, {
+        studentId: 'student_thread',
+        studentName: 'Eliška',
+        questionId: 'q_alg_1',
+        questionText: 'Vyřešte $2x + 3 = 7$',
+        topic: 'Lineární rovnice',
+        subtopicId: 'sub_lin_eq',
+        topicId: 'top_alg',
+        subjectId: 'Matematika',
+        comment: 'Nevím, jak převést $+3$ na druhou stranu.',
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        senderRole: 'student',
+        schemaVersion: 2,
+        messages: [],
+        lastMessageAt: now,
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        createdAt: now,
+      })
+    );
+
+    // 2. Reject invalid student create payloads (non-empty messages, spoofed lastMessageSenderRole, isReadByTeacher: true, wrong schemaVersion)
+    await assertFails(
+      setDoc(doc(sDb, 'questionInquiries', 'inq_bad_msgs'), {
+        studentId: 'student_thread',
+        comment: 'Test',
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        schemaVersion: 2,
+        messages: [
+          {
+            id: 'm0',
+            senderId: 'teacher_1',
+            senderRole: 'teacher',
+            senderName: 'Učitel',
+            text: 'Podvržená zpráva',
+            createdAt: now,
+          },
+        ],
+        createdAt: now,
+      })
+    );
+    await assertFails(
+      setDoc(doc(sDb, 'questionInquiries', 'inq_bad_role'), {
+        studentId: 'student_thread',
+        comment: 'Test',
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        schemaVersion: 2,
+        messages: [],
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'teacher',
+        createdAt: now,
+      })
+    );
+    await assertFails(
+      setDoc(doc(sDb, 'questionInquiries', 'inq_bad_read'), {
+        studentId: 'student_thread',
+        comment: 'Test',
+        status: 'pending',
+        isReadByTeacher: true,
+        createdAt: now,
+      })
+    );
+    await assertFails(
+      setDoc(doc(sDb, 'questionInquiries', 'inq_bad_ver'), {
+        studentId: 'student_thread',
+        comment: 'Test',
+        status: 'pending',
+        schemaVersion: 3,
+        createdAt: now,
+      })
+    );
+
+    // 3. Teacher replies to v2 inquiry
+    const teacherMsg1 = {
+      id: 't_msg_1',
+      senderId: 'teacher_1',
+      senderRole: 'teacher',
+      senderName: 'Mgr. Horák',
+      text: 'Odečti $3$ od obou stran rovnice: $2x = 4$.',
+      createdAt: Timestamp.now(),
+    };
+    const tReplyTime = Timestamp.now();
+    await assertSucceeds(
+      updateDoc(doc(tDb, 'questionInquiries', 'inq_v2'), {
+        messages: [teacherMsg1],
+        schemaVersion: 2,
+        reply: teacherMsg1.text,
+        repliedAt: tReplyTime,
+        repliedBy: 'teacher_1',
+        repliedByName: 'Mgr. Horák',
+        status: 'answered',
+        isReadByStudent: false,
+        isReadByTeacher: true,
+        lastMessageAt: tReplyTime,
+        lastMessageBy: 'teacher_1',
+        lastMessageSenderRole: 'teacher',
+        updatedAt: tReplyTime,
+      })
+    );
+
+    // Teacher CANNOT mutate immutable fields (studentId, createdAt, comment)
+    await assertFails(updateDoc(doc(tDb, 'questionInquiries', 'inq_v2'), { studentId: 'other' }));
+    await assertFails(updateDoc(doc(tDb, 'questionInquiries', 'inq_v2'), { createdAt: Timestamp.fromMillis(1000) }));
+    await assertFails(updateDoc(doc(tDb, 'questionInquiries', 'inq_v2'), { comment: 'Upravený dotaz' }));
+
+    // 4. Student marks read (Branch A) SUCCEEDS
+    await assertSucceeds(updateDoc(v2Ref, { isReadByStudent: true }));
+
+    // 5. Student appends valid follow-up (Branch B) SUCCEEDS
+    const studentMsg1 = {
+      id: 's_msg_1',
+      senderId: 'student_thread',
+      senderRole: 'student',
+      senderName: 'Eliška',
+      text: 'A pak dělím dvěma, takže $x = 2$?',
+      createdAt: Timestamp.now(),
+    };
+    const sFollowTime = Timestamp.now();
+    await assertSucceeds(
+      updateDoc(v2Ref, {
+        messages: [teacherMsg1, studentMsg1],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: sFollowTime,
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: sFollowTime,
+      })
+    );
+
+    // 6. Student CANNOT edit or delete prior messages in the thread
+    const validFollow2 = {
+      id: 's_msg_2',
+      senderId: 'student_thread',
+      senderRole: 'student',
+      senderName: 'Eliška',
+      text: 'Ještě jeden dotaz',
+      createdAt: Timestamp.now(),
+    };
+    await assertFails(
+      updateDoc(v2Ref, {
+        messages: [{ ...teacherMsg1, text: 'TAMPERED' }, studentMsg1, validFollow2],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+    await assertFails(
+      updateDoc(v2Ref, {
+        messages: [studentMsg1],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // 7. Student CANNOT spoof senderRole='teacher' or senderId != uid or status='answered' or write reply
+    await assertFails(
+      updateDoc(v2Ref, {
+        messages: [
+          teacherMsg1,
+          studentMsg1,
+          { ...validFollow2, senderRole: 'teacher' },
+        ],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+    await assertFails(
+      updateDoc(v2Ref, {
+        messages: [
+          teacherMsg1,
+          studentMsg1,
+          { ...validFollow2, senderId: 'teacher_1' },
+        ],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+    await assertFails(
+      updateDoc(v2Ref, {
+        messages: [teacherMsg1, studentMsg1, validFollow2],
+        status: 'answered',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+    await assertFails(
+      updateDoc(v2Ref, {
+        messages: [teacherMsg1, studentMsg1, validFollow2],
+        reply: 'Podvržená odpověď učitele',
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+    await assertFails(
+      updateDoc(v2Ref, {
+        messages: [teacherMsg1, studentMsg1, validFollow2],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: true,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // 8. Another student CANNOT append to student_thread's inquiry
+    await assertFails(
+      updateDoc(doc(otherStudentDb, 'questionInquiries', 'inq_v2'), {
+        messages: [
+          teacherMsg1,
+          studentMsg1,
+          { ...validFollow2, senderId: 'student_other' },
+        ],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_other',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // 9. Message text 2000-char cap enforced (2001 denied, 2000 allowed)
+    await assertFails(
+      updateDoc(v2Ref, {
+        messages: [
+          teacherMsg1,
+          studentMsg1,
+          { ...validFollow2, text: 'X'.repeat(2001) },
+        ],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(v2Ref, {
+        messages: [
+          teacherMsg1,
+          studentMsg1,
+          { ...validFollow2, text: 'X'.repeat(2000) },
+        ],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // 10. Legacy doc (no messages field, no schemaVersion): student follow-up + teacher migration
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'questionInquiries', 'inq_legacy'), {
+        studentId: 'student_thread',
+        studentName: 'Eliška',
+        questionId: 'q_old',
+        questionText: 'Starší otázka',
+        topic: 'Zlomky',
+        comment: 'Starší dotaz',
+        reply: 'Starší odpověď učitele',
+        repliedAt: now,
+        repliedBy: 'teacher_1',
+        repliedByName: 'Mgr. Horák',
+        status: 'answered',
+        isReadByStudent: true,
+        createdAt: now,
+      });
+    });
+
+    const legacyStudentFollow = {
+      id: 's_legacy_follow',
+      senderId: 'student_thread',
+      senderRole: 'student',
+      senderName: 'Eliška',
+      text: 'Můžu se ještě doptat na jmenovatel?',
+      createdAt: Timestamp.now(),
+    };
+    await assertSucceeds(
+      updateDoc(doc(sDb, 'questionInquiries', 'inq_legacy'), {
+        messages: [legacyStudentFollow],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // Teacher migrates legacy reply + appends new reply
+    const migratedLegacy = {
+      id: 'legacy-reply',
+      senderId: 'teacher_1',
+      senderRole: 'teacher',
+      senderName: 'Mgr. Horák',
+      text: 'Starší odpověď učitele',
+      createdAt: now,
+    };
+    const teacherReply2 = {
+      id: 't_msg_2',
+      senderId: 'teacher_1',
+      senderRole: 'teacher',
+      senderName: 'Mgr. Horák',
+      text: 'Jmenovatel je vždy číslo pod zlomkovou čárou.',
+      createdAt: Timestamp.now(),
+    };
+    await assertSucceeds(
+      updateDoc(doc(tDb, 'questionInquiries', 'inq_legacy'), {
+        messages: [migratedLegacy, legacyStudentFollow, teacherReply2],
+        schemaVersion: 2,
+        reply: teacherReply2.text,
+        repliedAt: Timestamp.now(),
+        repliedBy: 'teacher_1',
+        repliedByName: 'Mgr. Horák',
+        status: 'answered',
+        isReadByStudent: false,
+        isReadByTeacher: true,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'teacher_1',
+        lastMessageSenderRole: 'teacher',
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // 11. 50-message cap: 50th message succeeds, 51st message is rejected (both student and teacher)
+    const fortyNineMsgs = Array.from({ length: 49 }, (_, i) => ({
+      id: `m_${i}`,
+      senderId: i % 2 === 0 ? 'teacher_1' : 'student_thread',
+      senderRole: i % 2 === 0 ? 'teacher' : 'student',
+      senderName: i % 2 === 0 ? 'Mgr. Horák' : 'Eliška',
+      text: `Zpráva ${i + 1}`,
+      createdAt: now,
+    }));
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'questionInquiries', 'inq_cap'), {
+        studentId: 'student_thread',
+        studentName: 'Eliška',
+        questionId: 'q_cap',
+        questionText: 'Limit test',
+        topic: 'Test',
+        comment: 'Úvodní dotaz',
+        status: 'answered',
+        isReadByStudent: true,
+        isReadByTeacher: true,
+        schemaVersion: 2,
+        messages: fortyNineMsgs,
+        lastMessageAt: now,
+        lastMessageBy: 'teacher_1',
+        lastMessageSenderRole: 'teacher',
+        createdAt: now,
+      });
+    });
+
+    const msg50 = {
+      id: 'm_49',
+      senderId: 'student_thread',
+      senderRole: 'student',
+      senderName: 'Eliška',
+      text: 'Padesátá zpráva',
+      createdAt: Timestamp.now(),
+    };
+    await assertSucceeds(
+      updateDoc(doc(sDb, 'questionInquiries', 'inq_cap'), {
+        messages: [...fortyNineMsgs, msg50],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    const msg51Student = {
+      id: 'm_50',
+      senderId: 'student_thread',
+      senderRole: 'student',
+      senderName: 'Eliška',
+      text: '51. zpráva — musí selhat',
+      createdAt: Timestamp.now(),
+    };
+    await assertFails(
+      updateDoc(doc(sDb, 'questionInquiries', 'inq_cap'), {
+        messages: [...fortyNineMsgs, msg50, msg51Student],
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        lastMessageAt: Timestamp.now(),
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    const msg51Teacher = {
+      id: 'm_50_t',
+      senderId: 'teacher_1',
+      senderRole: 'teacher',
+      senderName: 'Mgr. Horák',
+      text: '51. zpráva učitele — musí selhat',
+      createdAt: Timestamp.now(),
+    };
+    await assertFails(
+      updateDoc(doc(tDb, 'questionInquiries', 'inq_cap'), {
+        messages: [...fortyNineMsgs, msg50, msg51Teacher],
+        status: 'answered',
+        reply: msg51Teacher.text,
+        updatedAt: Timestamp.now(),
+      })
+    );
+
+    // Legacy inquiry at 50 messages: editing legacy reply in-place (without touching messages) SUCCEEDS
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'questionInquiries', 'inq_legacy_cap'), {
+        studentId: 'student_thread',
+        studentName: 'Eliška',
+        questionId: 'q_legacy_cap',
+        questionText: 'Legacy cap test',
+        topic: 'Test',
+        comment: 'Úvodní dotaz',
+        reply: 'Původní legacy odpověď',
+        repliedAt: now,
+        repliedBy: 'teacher_1',
+        repliedByName: 'Mgr. Horák',
+        status: 'pending',
+        isReadByStudent: true,
+        isReadByTeacher: false,
+        messages: [...fortyNineMsgs, msg50],
+        lastMessageAt: now,
+        lastMessageBy: 'student_thread',
+        lastMessageSenderRole: 'student',
+        createdAt: now,
+      });
+    });
+    await assertSucceeds(
+      updateDoc(doc(tDb, 'questionInquiries', 'inq_legacy_cap'), {
+        reply: 'Upravená legacy odpověď bez překročení 50 zpráv',
+        repliedBy: 'teacher_1',
+        repliedByName: 'Mgr. Horák',
+        updatedAt: Timestamp.now(),
       })
     );
   });

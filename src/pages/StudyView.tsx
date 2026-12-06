@@ -124,7 +124,7 @@ export default function StudyView() {
         if (data) {
           setDynamicPageSeo({
             pagePath: `/study/${data.id}`,
-            pageTitle: `Výuka: ${data.title} (${data.subjectId}) | ProEdu`,
+            pageTitle: `Výuka: ${data.title} | ProEducator`,
             indexable: false,
           });
           trackStudySessionStart({

@@ -16,6 +16,7 @@ import {
   sanitizeAllowedBugReportPageUrl,
   sanitizeAllowedBugReportScreenshotUrl,
   resolveBugReportRecipient,
+  resolveContactFormRecipient,
   sendOtpEmail,
   sendOrderQrEmail,
   sendPaymentConfirmedEmail,
@@ -23,6 +24,7 @@ import {
   sendRecurringChargeFailedEmail,
   sendSubscriptionCancelledEmail,
   sendBugReportEmail,
+  sendContactFormEmail,
   sendPasswordResetEmailTemplate
 } from './services/emailService.js';
 import { iuctoService, formatPragueDate } from './services/iuctoService.js';
@@ -41,6 +43,7 @@ import {
   embedWatermarkIntoSvg,
   embedWatermarkIntoPdf,
 } from './utils/materialWatermark.js';
+import { registerCermatRoutes } from './cermatRoutes.js';
 
 console.log('--- SERVER STARTING ---');
 
@@ -514,7 +517,7 @@ function computeEffectiveUserState(userDoc, nowMs = Date.now()) {
   return {
     role,
     enrolledCourseIds,
-    isPremium: role === 'premium' || (role === 'course' && enrolledCourseIds.length > 0) || role === 'teacher',
+    isPremium: role === 'premium' || enrolledCourseIds.length > 0 || role === 'teacher',
     subscriptionStatus,
     subscriptionPeriodEnd: periodEndIso,
     subscriptionGraceUntil,
@@ -522,6 +525,24 @@ function computeEffectiveUserState(userDoc, nowMs = Date.now()) {
     downgraded,
     updates
   };
+}
+
+function hasUnlimitedPracticeAccess(reqUser, userData = null) {
+  if (reqUser) {
+    if (reqUser.role === 'premium' || reqUser.role === 'teacher') {
+      return true;
+    }
+    const reqCourses = Array.isArray(reqUser.enrolledCourseIds)
+      ? reqUser.enrolledCourseIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
+      : [];
+    if (reqCourses.length > 0) {
+      return true;
+    }
+  }
+  if (userData) {
+    return Boolean(computeEffectiveUserState(userData).isPremium);
+  }
+  return false;
 }
 
 async function syncCustomClaimsIfNeeded(uid, role, enrolledCourseIds, currentClaims = null) {
@@ -839,12 +860,7 @@ function requireTeacher(req, res, next) {
 }
 
 function requirePremiumOrTeacher(req, res, next) {
-  const role = req.user?.role;
-  const hasActiveCourse =
-    role === 'course' &&
-    Array.isArray(req.user?.enrolledCourseIds) &&
-    req.user.enrolledCourseIds.length > 0;
-  if (role !== 'premium' && !hasActiveCourse && role !== 'teacher') {
+  if (!hasUnlimitedPracticeAccess(req.user)) {
     return res.status(403).json({ error: 'Tento obsah vyžaduje předplatné ProEducator Premium nebo aktivní kurz.' });
   }
   return next();
@@ -2112,6 +2128,77 @@ app.get('/api/admin/bug-reports', requireAuth, requireTeacher, async (req, res) 
   } catch (err) {
     console.error('Chyba při načítání hlášení chyb:', err);
     return res.status(500).json({ error: 'Nepodařilo se načíst hlášení chyb.' });
+  }
+});
+
+// --- PUBLIC CONTACT FORM ENDPOINT ---
+const contactFormLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  keyFn: (req) => `contact:${req.user?.uid || getClientIp(req)}`,
+  message: 'Odeslali jste příliš mnoho zpráv v krátkém čase. Zkuste to prosím za 15 minut.'
+});
+
+app.post('/api/contact', optionalAuth, contactFormLimiter, async (req, res) => {
+  try {
+    const { name, email, subject, message, website } = req.body || {};
+
+    // Honeypot proti automatizovanému spamu
+    if (typeof website === 'string' && website.trim().length > 0) {
+      return res.json({ success: true, message: 'Zpráva byla odeslána. Brzy se vám ozveme!' });
+    }
+
+    const cleanName = typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ').trim() : '';
+    const cleanEmail = typeof email === 'string' ? email.trim() : '';
+    const cleanSubject = typeof subject === 'string' ? subject.replace(/[\r\n]+/g, ' ').trim() : '';
+    const cleanMessage = typeof message === 'string' ? message.trim() : '';
+
+    if (cleanName.length < 2 || cleanName.length > 120) {
+      return res.status(400).json({ error: 'Vyplňte prosím své jméno (2–120 znaků).' });
+    }
+    if (!cleanEmail || cleanEmail.length > 254 || !isStrictSingleEmail(cleanEmail)) {
+      return res.status(400).json({ error: 'Zadejte prosím platnou e-mailovou adresu.' });
+    }
+    if (cleanSubject.length < 2 || cleanSubject.length > 160) {
+      return res.status(400).json({ error: 'Vyplňte prosím předmět zprávy (2–160 znaků).' });
+    }
+    if (cleanMessage.length < 5 || cleanMessage.length > 4000) {
+      return res.status(400).json({ error: 'Zpráva musí mít alespoň 5 znaků (max. 4000 znaků).' });
+    }
+
+    const recipient = resolveContactFormRecipient();
+    if (!recipient) {
+      console.error('[ContactForm] CONTACT_FORM_EMAIL není nakonfigurováno.');
+      return res.status(503).json({
+        error: 'Kontaktní formulář je dočasně nedostupný. Napište nám prosím přímo na info@pro-edu.eu.'
+      });
+    }
+
+    const emailRes = await sendContactFormEmail({
+      to: recipient,
+      senderName: cleanName,
+      senderEmail: cleanEmail,
+      subject: cleanSubject,
+      message: cleanMessage,
+      authenticatedUid: req.user?.uid || null
+    });
+
+    if (!emailRes?.success) {
+      return res.status(502).json({
+        error: 'Zprávu se bohužel nepodařilo odeslat. Zkuste to prosím znovu nebo napište na info@pro-edu.eu.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      simulated: Boolean(emailRes.simulated),
+      message: 'Zpráva byla úspěšně odeslána. Brzy se vám ozveme!'
+    });
+  } catch (err) {
+    console.error('[ContactForm Error]:', err);
+    return res.status(500).json({
+      error: 'Při odesílání zprávy došlo k chybě. Zkuste to prosím znovu nebo napište na info@pro-edu.eu.'
+    });
   }
 });
 
@@ -5147,6 +5234,7 @@ async function cleanupStudentDataServer(uid) {
 
   const queries = [
     db.collection('assignedTests').where('studentId', '==', uid),
+    db.collection('tests').where('studentId', '==', uid),
     db.collection('todos').where('studentId', '==', uid),
     db.collection('todos').where('userId', '==', uid),
     db.collection('activePracticeSessions').where('userId', '==', uid),
@@ -5747,7 +5835,6 @@ function isUserPaidOrTeacher(user) {
   if (!user) return false;
   if (user.role === 'teacher' || user.role === 'premium') return true;
   return (
-    user.role === 'course' &&
     Array.isArray(user.enrolledCourseIds) &&
     user.enrolledCourseIds.length > 0
   );
@@ -7194,6 +7281,9 @@ async function deductMultiplePracticeJokers(uid, count) {
         throw createMaterialHttpError(404, 'Uživatelský profil nebyl nalezen.');
       }
       const userData = userSnap.data() || {};
+      if (hasUnlimitedPracticeAccess(null, userData)) {
+        return { jokersRemaining: 999 };
+      }
       const currentJokers =
         typeof userData.jokers === 'number' && Number.isFinite(userData.jokers) ? userData.jokers : 0;
       if (currentJokers < needed) {
@@ -7468,11 +7558,7 @@ async function deductPracticeCheckQuota(req, res, isDemo) {
     return { ok: true, jokersRemaining: guestResult.remaining, guestRemaining: guestResult.remaining };
   }
 
-  const effectiveRole = req.user.role;
-  const hasUnlimited =
-    effectiveRole === 'premium' ||
-    effectiveRole === 'teacher' ||
-    (effectiveRole === 'course' && Array.isArray(req.user.enrolledCourseIds) && req.user.enrolledCourseIds.length > 0);
+  const hasUnlimited = hasUnlimitedPracticeAccess(req.user);
   if (hasUnlimited) {
     return { ok: true, jokersRemaining: 999 };
   }
@@ -7485,6 +7571,9 @@ async function deductPracticeCheckQuota(req, res, isDemo) {
         throw createMaterialHttpError(404, 'Uživatelský profil nebyl nalezen.');
       }
       const userData = userSnap.data() || {};
+      if (hasUnlimitedPracticeAccess(req.user, userData)) {
+        return 999;
+      }
       const currentJokers = typeof userData.jokers === 'number' && Number.isFinite(userData.jokers) ? userData.jokers : 0;
       if (currentJokers < 1) {
         const noJokersErr = createMaterialHttpError(402, 'Nemáte dostatek žolíků.');
@@ -7793,10 +7882,13 @@ app.post('/api/practice/finish', requireAuth, practiceFinishLimiter, async (req,
 
     // SEC-05: Ověření žolíků výhradně proti server-only kolekci verifiedPracticeChecks
     // (nikdy nevěříme klientem zapisovatelnému activePracticeSessions.answeredCount; platí i pro demo podtémata u přihlášených free uživatelů).
-    const isUnlimitedUser =
-      req.user.role === 'premium' ||
-      req.user.role === 'teacher' ||
-      (req.user.role === 'course' && Array.isArray(req.user.enrolledCourseIds) && req.user.enrolledCourseIds.length > 0);
+    let isUnlimitedUser = hasUnlimitedPracticeAccess(req.user);
+    if (!isUnlimitedUser) {
+      const freshUserSnap = await db.collection('users').doc(uid).get().catch(() => null);
+      if (freshUserSnap?.exists && hasUnlimitedPracticeAccess(req.user, freshUserSnap.data() || {})) {
+        isUnlimitedUser = true;
+      }
+    }
 
     const sessionRef = db.collection('activePracticeSessions').doc(`${uid}_${subtopicId}`);
     if (!isUnlimitedUser) {
@@ -7951,10 +8043,28 @@ app.post('/api/practice/finish', requireAuth, practiceFinishLimiter, async (req,
             return Boolean(t.addedBy && t.addedBy !== uid);
           });
 
-        const todayTodo = matching.find((t) => t.date === todayPrague);
-        const overdueTodos = matching.filter((t) => typeof t.date === 'string' && t.date < todayPrague).sort((a, b) => a.date.localeCompare(b.date));
-        const futureTodos = matching.filter((t) => typeof t.date === 'string' && t.date > todayPrague).sort((a, b) => a.date.localeCompare(b.date));
-        const targetTodo = todayTodo || overdueTodos[0] || futureTodos[0] || matching[0] || null;
+        const resolveTodoDateKey = (todo) => {
+          const raw = todo?.dueDate ?? todo?.date;
+          if (!raw) return null;
+          if (typeof raw === 'string') {
+            const trimmed = raw.trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+            const ms = parseIsoMillis(trimmed);
+            return ms !== null ? getPragueDateString(new Date(ms)) : null;
+          }
+          const ms = parseIsoMillis(raw);
+          return ms !== null ? getPragueDateString(new Date(ms)) : null;
+        };
+
+        const matchingWithDate = matching.map((t) => ({ todo: t, dateKey: resolveTodoDateKey(t) }));
+        const todayTodo = matchingWithDate.find((entry) => entry.dateKey === todayPrague)?.todo || null;
+        const overdueTodos = matchingWithDate
+          .filter((entry) => typeof entry.dateKey === 'string' && entry.dateKey < todayPrague)
+          .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+        const futureTodos = matchingWithDate
+          .filter((entry) => typeof entry.dateKey === 'string' && entry.dateKey > todayPrague)
+          .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+        const targetTodo = todayTodo || overdueTodos[0]?.todo || futureTodos[0]?.todo || matching[0] || null;
         if (targetTodo) {
           await targetTodo.ref.update({
             completed: true,
@@ -8039,7 +8149,11 @@ app.get('/api/inquiries/question/:questionId', requireAuth, async (req, res) => 
 
     // SEC-05: Odhalit řešení pouze učiteli, platícímu uživateli, po serverovém ověření nebo po zodpovězení dotazu
     const hasAnsweredInquiry = Boolean(
-      inquirySnap && inquirySnap.docs.some((docSnap) => docSnap.data()?.status === 'answered')
+      inquirySnap &&
+        inquirySnap.docs.some((docSnap) => {
+          const d = docSnap.data();
+          return d?.status === 'answered' || Boolean(d?.repliedAt);
+        })
     );
     const hasVerifiedCheck = Boolean(verifiedCheckSnap && verifiedCheckSnap.exists);
     const canRevealSolution = isTeacher || isPaidRole || hasVerifiedCheck || hasAnsweredInquiry;
@@ -9081,6 +9195,16 @@ app.delete('/api/courses/:courseId/enroll/:studentUid', requireAuth, requireTeac
     console.error('[Course Unenroll Error]:', err);
     return res.status(500).json({ error: 'Nepodařilo se odebrat studenta z kurzu.' });
   }
+});
+
+// 12. Přijímačkové testy CERMAT & přehled vzorců (veřejné čtení přes API + učitelská správa)
+registerCermatRoutes(app, {
+  db,
+  requireAuth,
+  requireTeacher,
+  optionalAuth,
+  setPublicCatalogCacheHeaders,
+  serializeTimestampFields,
 });
 
 // 404 handler pro všechny neexistující API požadavky, aby nepropadávaly do Vite middleware

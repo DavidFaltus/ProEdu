@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { 
-  Play, X, Clock, ShieldCheck, 
-  ArrowRight
+import { motion } from 'motion/react';
+import {
+  Play, X, Clock, ShieldCheck,
+  ArrowRight, Volume2, VolumeX
 } from 'lucide-react';
 import {
   CorrectCyanIcon,
@@ -28,6 +28,7 @@ interface RewardedAdModalProps {
 }
 
 const TOTAL_SECONDS = 15;
+const REWARDED_VIDEO_SRC = `${import.meta.env.BASE_URL}video/joker-recharge.mp4`;
 
 export default function RewardedAdModal({
   open,
@@ -39,11 +40,15 @@ export default function RewardedAdModal({
   isLimitReached = false,
 }: RewardedAdModalProps) {
   const { openAuthModal } = useAuth();
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(TOTAL_SECONDS);
   const [isCompleted, setIsCompleted] = useState(false);
   const [isClaimed, setIsClaimed] = useState(false);
   const [videoToken, setVideoToken] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [isMuted, setIsMuted] = useState(false);
+  const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
+  const [videoError, setVideoError] = useState(false);
 
   // Spuštění, získání serverového videoTokenu a reset odpočítávání při otevření
   useEffect(() => {
@@ -53,6 +58,8 @@ export default function RewardedAdModal({
       setIsClaimed(false);
       setVideoToken(null);
       setSessionError(null);
+      setNeedsTapToPlay(false);
+      setVideoError(false);
       return;
     }
 
@@ -62,6 +69,8 @@ export default function RewardedAdModal({
     setIsClaimed(false);
     setVideoToken(null);
     setSessionError(null);
+    setNeedsTapToPlay(false);
+    setVideoError(false);
     trackRewardedVideoStart(isGuest ? 'guest_joker' : 'user_joker');
 
     if (!isGuest) {
@@ -96,6 +105,94 @@ export default function RewardedAdModal({
       clearInterval(interval);
     };
   }, [open, isGuest, isLimitReached]);
+
+  // Spuštění přehrávání videa po mountu v Radix Dialog portálu (nejprve se zvukem, při blokaci autoplay ztlumeně)
+  useEffect(() => {
+    if (!videoEl) return;
+
+    if (!open || isLimitReached || isCompleted || videoError) {
+      videoEl.pause();
+      if (!open) {
+        try {
+          videoEl.currentTime = 0;
+        } catch {
+          // Ignore seek errors before metadata loads
+        }
+      }
+      return;
+    }
+
+    let cancelled = false;
+    try {
+      videoEl.currentTime = 0;
+    } catch {
+      // Ignore seek errors before metadata loads
+    }
+
+    const startPlayback = async () => {
+      try {
+        videoEl.muted = false;
+        await videoEl.play();
+        if (!cancelled) {
+          setIsMuted(false);
+          setNeedsTapToPlay(false);
+        }
+      } catch {
+        // Prohlížeč zablokoval autoplay se zvukem — spustíme ztlumeně s viditelným tlačítkem pro zvuk
+        try {
+          videoEl.muted = true;
+          await videoEl.play();
+          if (!cancelled) {
+            setIsMuted(true);
+            setNeedsTapToPlay(false);
+          }
+        } catch {
+          if (!cancelled) {
+            setIsMuted(true);
+            setNeedsTapToPlay(true);
+          }
+        }
+      }
+    };
+
+    void startPlayback();
+
+    return () => {
+      cancelled = true;
+      videoEl.pause();
+    };
+  }, [videoEl, open, isLimitReached, isCompleted, videoError]);
+
+  const handleToggleMute = () => {
+    if (!videoEl) return;
+    const nextMuted = !isMuted;
+    videoEl.muted = nextMuted;
+    setIsMuted(nextMuted);
+    if (videoEl.paused && !isCompleted) {
+      videoEl.play().then(() => setNeedsTapToPlay(false)).catch(() => {});
+    }
+  };
+
+  const handleManualPlay = () => {
+    if (!videoEl) return;
+    videoEl.muted = false;
+    videoEl
+      .play()
+      .then(() => {
+        setIsMuted(false);
+        setNeedsTapToPlay(false);
+      })
+      .catch(() => {
+        videoEl.muted = true;
+        videoEl
+          .play()
+          .then(() => {
+            setIsMuted(true);
+            setNeedsTapToPlay(false);
+          })
+          .catch(() => {});
+      });
+  };
 
   const handleClaimReward = async () => {
     if (isClaimed) return;
@@ -193,63 +290,127 @@ export default function RewardedAdModal({
           </div>
         </div>
 
-        {/* Video přehrávač / Simulátor obrazovky */}
-        <div className="relative min-h-[250px] sm:aspect-video w-full bg-gradient-to-br from-blue-50/90 via-sky-50/60 to-blue-50/90 flex flex-col items-center justify-center p-6 text-center select-none overflow-hidden border-b border-blue-100">
-          {/* Pozadí - jemné kruhy */}
-          <div className="absolute -top-12 -left-12 w-48 h-48 bg-[#B9D8FC]/40 rounded-full blur-2xl pointer-events-none" />
-          <div className="absolute -bottom-12 -right-12 w-48 h-48 bg-blue-200/30 rounded-full blur-2xl pointer-events-none" />
+        {/* Video přehrávač / Dokončení */}
+        <div
+          className={`relative w-full flex flex-col items-center justify-center select-none overflow-hidden border-b border-blue-100 ${
+            !isCompleted && !videoError
+              ? 'h-[min(56dvh,460px)] sm:h-[min(60dvh,500px)] bg-[#0F1E36]'
+              : 'min-h-[250px] sm:aspect-video bg-gradient-to-br from-blue-50/90 via-sky-50/60 to-blue-50/90 p-6 text-center'
+          }`}
+        >
+          {!isCompleted && !videoError ? (
+            <>
+              <video
+                ref={setVideoEl}
+                src={REWARDED_VIDEO_SRC}
+                autoPlay
+                playsInline
+                muted={isMuted}
+                preload="auto"
+                controls={false}
+                disablePictureInPicture
+                controlsList="nodownload noplaybackrate noremoteplayback"
+                onContextMenu={(e) => e.preventDefault()}
+                onError={() => setVideoError(true)}
+                className="w-full h-full object-contain"
+              />
 
-          {!isCompleted ? (
-            <motion.div 
-              key="playing"
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              className="space-y-3 z-10 max-w-xs"
-            >
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-white border-2 border-[#B9D8FC] flex items-center justify-center text-[#2B44B8] shadow-md">
-                <HeartPinkIcon className="w-9 h-9 animate-pulse" />
-              </div>
-              <div>
-                <h4 className="text-lg font-black text-[#0F2942] tracking-tight">
-                  ProEdu Premium
-                </h4>
-                <p className="text-xs text-gray-600 mt-1 leading-relaxed font-medium">
-                  Neomezené procvičování bez žolíků a čekání, podrobné statistiky a doporučení, studijní plánovač v kalendáři, přehledné grafické listy, 100% bez reklam i všechny budoucí funkce v ceně 99 Kč.
-                </p>
-              </div>
+              {needsTapToPlay && (
+                <button
+                  type="button"
+                  onClick={handleManualPlay}
+                  className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#0F1E36]/60 backdrop-blur-[2px] text-white cursor-pointer"
+                  aria-label="Spustit video"
+                >
+                  <span className="w-14 h-14 rounded-full bg-[#FACC15] text-[#0F2942] flex items-center justify-center shadow-lg">
+                    <Play className="w-6 h-6 fill-current ml-0.5" />
+                  </span>
+                  <span className="text-xs font-bold bg-black/50 px-3 py-1 rounded-full">
+                    Klepni pro spuštění videa
+                  </span>
+                </button>
+              )}
 
-              <div className="inline-flex items-center gap-1.5 text-xs text-[#0F2942] font-semibold bg-white/80 px-3 py-1 rounded-full border border-blue-100 shadow-2xs">
-                <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                <span>Za zhlédnutí získáš +{rewardAmount} žolíků</span>
-              </div>
-            </motion.div>
+              {/* Přepínač zvuku */}
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                aria-label={isMuted ? 'Zapnout zvuk' : 'Ztlumit zvuk'}
+                className="absolute bottom-3.5 right-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white text-[11px] font-bold backdrop-blur-sm border border-white/15 transition-colors cursor-pointer"
+              >
+                {isMuted ? (
+                  <>
+                    <VolumeX className="w-3.5 h-3.5" />
+                    <span>Zapnout zvuk</span>
+                  </>
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </>
+          ) : !isCompleted ? (
+            <>
+              {/* Záložní obrazovka při chybě načtení videa */}
+              <div className="absolute -top-12 -left-12 w-48 h-48 bg-[#B9D8FC]/40 rounded-full blur-2xl pointer-events-none" />
+              <div className="absolute -bottom-12 -right-12 w-48 h-48 bg-blue-200/30 rounded-full blur-2xl pointer-events-none" />
+
+              <motion.div
+                key="fallback"
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="space-y-3 z-10 max-w-xs"
+              >
+                <div className="w-16 h-16 mx-auto rounded-2xl bg-white border-2 border-[#B9D8FC] flex items-center justify-center text-[#2B44B8] shadow-md">
+                  <HeartPinkIcon className="w-9 h-9 animate-pulse" />
+                </div>
+                <div>
+                  <h4 className="text-lg font-black text-[#0F2942] tracking-tight">
+                    ProEdu Premium
+                  </h4>
+                  <p className="text-xs text-gray-600 mt-1 leading-relaxed font-medium">
+                    Neomezené procvičování bez žolíků a čekání, podrobné statistiky a doporučení, studijní plánovač v kalendáři, přehledné grafické listy, 100% bez reklam i všechny budoucí funkce v ceně 99 Kč.
+                  </p>
+                </div>
+
+                <div className="inline-flex items-center gap-1.5 text-xs text-[#0F2942] font-semibold bg-white/80 px-3 py-1 rounded-full border border-blue-100 shadow-2xs">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>Za zhlédnutí získáš +{rewardAmount} žolíků</span>
+                </div>
+              </motion.div>
+            </>
           ) : (
-            <motion.div 
-              key="done"
-              initial={{ scale: 0.8, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ type: 'spring', damping: 15 }}
-              className="space-y-3 z-10 max-w-xs"
-            >
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-50 border-2 border-emerald-300 flex items-center justify-center text-emerald-600 shadow-md">
-                <StarYellowIcon className="w-9 h-9" />
-              </div>
-              <div>
-                <h4 className="text-xl font-black text-[#0F2942]">
-                  +{rewardAmount} žolíků připraveno! 🎉
-                </h4>
-                <p className="text-xs text-gray-600 mt-1 font-medium">
-                  {isGuest 
-                    ? `Zhlédnuto ${guestVideosWatched + 1} ze ${GUEST_MAX_VIDEOS} videí pro hosty.`
-                    : 'Skvělá práce! Můžeš pokračovat v dalším procvičování.'}
-                </p>
-              </div>
-            </motion.div>
+            <>
+              {/* Pozadí - jemné kruhy */}
+              <div className="absolute -top-12 -left-12 w-48 h-48 bg-[#B9D8FC]/40 rounded-full blur-2xl pointer-events-none" />
+              <div className="absolute -bottom-12 -right-12 w-48 h-48 bg-blue-200/30 rounded-full blur-2xl pointer-events-none" />
+
+              <motion.div
+                key="done"
+                initial={{ scale: 0.8, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ type: 'spring', damping: 15 }}
+                className="space-y-3 z-10 max-w-xs"
+              >
+                <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-50 border-2 border-emerald-300 flex items-center justify-center text-emerald-600 shadow-md">
+                  <StarYellowIcon className="w-9 h-9" />
+                </div>
+                <div>
+                  <h4 className="text-xl font-black text-[#0F2942]">
+                    +{rewardAmount} žolíků připraveno! 🎉
+                  </h4>
+                  <p className="text-xs text-gray-600 mt-1 font-medium">
+                    {isGuest
+                      ? `Zhlédnuto ${guestVideosWatched + 1} ze ${GUEST_MAX_VIDEOS} videí pro hosty.`
+                      : 'Skvělá práce! Můžeš pokračovat v dalším procvičování.'}
+                  </p>
+                </div>
+              </motion.div>
+            </>
           )}
 
           {/* Spodní progress bar */}
-          <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-[#B9D8FC]/30">
-            <motion.div 
+          <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-[#B9D8FC]/30 z-20">
+            <motion.div
               className="h-full bg-[#2B44B8]"
               style={{ width: `${progressPercent}%` }}
               transition={{ ease: 'linear' }}

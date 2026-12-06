@@ -1,32 +1,42 @@
-import React, { useState, useEffect } from 'react';
-import { Send, Clock, RefreshCw, Edit3 } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Clock, RefreshCw, Eye, Pencil, ExternalLink } from 'lucide-react';
 import {
   BubbleYellowIcon,
-  DialogCyanIcon,
   CorrectCyanIcon,
   TeamBlueIcon,
   BookCyanIcon,
   StarYellowIcon,
 } from '../common/CustomIcon';
 import { Button } from '../ui/button';
-import { Card, CardContent } from '../ui/card';
-import { Textarea } from '../ui/textarea';
+import { Card } from '../ui/card';
+import MathRenderer from '../common/MathRenderer';
+import InquiryQuestionModal, {
+  isRealQuestionId,
+  buildPracticeQuestionUrl,
+  buildTeacherEditorQuestionUrl,
+} from '../inquiries/InquiryQuestionModal';
+import InquiryThreadView from '../inquiries/InquiryThreadView';
 import { toast } from 'sonner';
-import { getAllInquiries, replyToInquiry, QuestionInquiry } from '../../services/inquiryService';
-import { useAuth } from '../../context/AuthContext';
+import {
+  getAllInquiries,
+  QuestionInquiry,
+  getInquiryLastActivityTime,
+  getInquiryThread,
+} from '../../services/inquiryService';
 
-export default function InquiriesManager() {
-  const { user, profile } = useAuth();
+export interface InquiriesManagerProps {
+  onInquiryUpdated?: () => void | Promise<void>;
+}
+
+export default function InquiriesManager({ onInquiryUpdated }: InquiriesManagerProps = {}) {
+  const navigate = useNavigate();
   const [inquiries, setInquiries] = useState<QuestionInquiry[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'pending' | 'answered'>('pending');
+  const [modalInquiry, setModalInquiry] = useState<QuestionInquiry | null>(null);
 
-  // Per-inquiry reply text state
-  const [replyTexts, setReplyTexts] = useState<Record<string, string>>({});
-  const [submittingId, setSubmittingId] = useState<string | null>(null);
-  const [editingReplyId, setEditingReplyId] = useState<string | null>(null);
-
-  const fetchInquiries = async () => {
+  const fetchInquiries = useCallback(async () => {
     setLoading(true);
     try {
       const data = await getAllInquiries();
@@ -37,41 +47,34 @@ export default function InquiriesManager() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchInquiries();
-  }, []);
+  }, [fetchInquiries]);
 
-  const pendingInquiries = inquiries.filter(i => i.status === 'pending');
-  const answeredInquiries = inquiries.filter(i => i.status === 'answered');
-
-  const handleSendReply = async (inquiry: QuestionInquiry) => {
-    const text = replyTexts[inquiry.id]?.trim();
-    if (!text) {
-      toast.error('Prosím zadejte text odpovědi.');
-      return;
+  const handleInquiryUpdated = useCallback(async () => {
+    await fetchInquiries();
+    if (onInquiryUpdated) {
+      await onInquiryUpdated();
     }
+  }, [fetchInquiries, onInquiryUpdated]);
 
-    if (!user) {
-      toast.error('Nejste přihlášen.');
-      return;
-    }
+  const pendingInquiries = useMemo(
+    () =>
+      inquiries
+        .filter((i) => i.status === 'pending')
+        .sort((a, b) => getInquiryLastActivityTime(b) - getInquiryLastActivityTime(a)),
+    [inquiries]
+  );
 
-    setSubmittingId(inquiry.id);
-    try {
-      const teacherName = profile?.name || user.displayName || user.email || 'Lektor';
-      await replyToInquiry(inquiry.id, text, user.uid, teacherName);
-      toast.success('Odpověď byla úspěšně odeslána studentovi');
-      setEditingReplyId(null);
-      await fetchInquiries();
-    } catch (err: any) {
-      console.error('Error sending reply:', err);
-      toast.error(err?.message || 'Chyba při odesílání odpovědi');
-    } finally {
-      setSubmittingId(null);
-    }
-  };
+  const answeredInquiries = useMemo(
+    () =>
+      inquiries
+        .filter((i) => i.status === 'answered')
+        .sort((a, b) => getInquiryLastActivityTime(b) - getInquiryLastActivityTime(a)),
+    [inquiries]
+  );
 
   const formatDate = (val: any) => {
     if (!val) return '';
@@ -82,11 +85,170 @@ export default function InquiriesManager() {
         month: 'numeric',
         year: 'numeric',
         hour: '2-digit',
-        minute: '2-digit'
+        minute: '2-digit',
       });
     } catch {
       return '';
     }
+  };
+
+  const renderInquiryCard = (inquiry: QuestionInquiry) => {
+    const isPending = inquiry.status === 'pending';
+    const thread = getInquiryThread(inquiry);
+    const isFollowUp = isPending && thread.length > 1;
+    const hasRealId = isRealQuestionId(inquiry.questionId);
+    const canQuickOpenPractice = Boolean(inquiry.subtopicId && hasRealId);
+    const canQuickOpenEditor = Boolean(
+      inquiry.subjectId && inquiry.topicId && inquiry.subtopicId && hasRealId
+    );
+
+    return (
+      <Card
+        key={inquiry.id}
+        className="rounded-[2rem] border-none shadow-sm bg-white p-6 sm:p-7 space-y-4"
+      >
+        {/* Inquiry Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
+          <div className="flex items-center gap-3">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-sm ${
+                isPending
+                  ? 'bg-amber-50 text-amber-700'
+                  : 'bg-emerald-50 text-emerald-700'
+              }`}
+            >
+              {isPending ? <TeamBlueIcon size={18} /> : <CorrectCyanIcon size={18} />}
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h4 className="font-bold text-gray-900 text-base">
+                  {inquiry.studentName || 'Student'}
+                </h4>
+                {inquiry.senderRole === 'teacher' && (
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-800 border border-purple-200">
+                    Učitel / Test
+                  </span>
+                )}
+                {isFollowUp && (
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-200">
+                    Nová reakce studenta
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-gray-400 font-semibold">
+                {formatDate(inquiry.lastMessageAt || inquiry.createdAt)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 ${
+                isPending
+                  ? 'bg-amber-50 text-amber-800 border border-amber-200/60'
+                  : 'bg-gray-100 text-gray-700'
+              }`}
+            >
+              <BookCyanIcon size={13} /> {inquiry.topic || 'Procvičování'}
+            </span>
+            <span
+              className={`px-2.5 py-1 rounded-full text-xs font-black uppercase tracking-wider ${
+                isPending
+                  ? 'bg-amber-100 text-amber-900'
+                  : 'bg-emerald-100 text-emerald-800'
+              }`}
+            >
+              {isPending ? 'Čeká na odpověď' : 'Zodpovězeno'}
+            </span>
+          </div>
+        </div>
+
+        {/* Question Context */}
+        <div className="bg-[#FAF7F0] p-4 rounded-2xl border border-gray-200/70 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] font-black uppercase tracking-wider text-gray-400">
+              Úloha k procvičování
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setModalInquiry(inquiry)}
+                className="h-7 px-2.5 rounded-lg border-amber-200 bg-white hover:bg-amber-50 text-amber-900 font-bold text-xs flex items-center gap-1 cursor-pointer"
+              >
+                <Eye size={12} />
+                <span>Zobrazit úlohu</span>
+              </Button>
+
+              {canQuickOpenEditor && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    navigate(
+                      buildTeacherEditorQuestionUrl(
+                        inquiry.subjectId!,
+                        inquiry.topicId!,
+                        inquiry.subtopicId!,
+                        inquiry.questionId
+                      )
+                    )
+                  }
+                  className="h-7 px-2.5 rounded-lg border-gray-200 bg-white hover:bg-gray-50 text-gray-800 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                  title="Otevřít úlohu v editoru otázek"
+                >
+                  <Pencil size={11} />
+                  <span>Otevřít v editoru</span>
+                </Button>
+              )}
+
+              {canQuickOpenPractice && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    navigate(buildPracticeQuestionUrl(inquiry.subtopicId!, inquiry.questionId))
+                  }
+                  className="h-7 px-2 rounded-lg text-xs font-bold text-brand-blue hover:text-blue-800 hover:bg-blue-50 flex items-center gap-1 cursor-pointer"
+                  title="Otevřít úlohu v procvičování"
+                >
+                  <ExternalLink size={11} />
+                  <span>Procvičování</span>
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div
+            onClick={() => setModalInquiry(inquiry)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setModalInquiry(inquiry);
+              }
+            }}
+            className="text-sm font-semibold text-gray-900 leading-relaxed cursor-pointer hover:bg-white/70 rounded-xl p-2 -mx-2 transition-colors"
+            title="Kliknutím zobrazíte celé zadání, řešení a odkazy k úloze"
+          >
+            <MathRenderer content={inquiry.questionText || 'Bez textu zadání'} />
+          </div>
+        </div>
+
+        {/* Shared Multi-Turn Conversation Thread & Composer */}
+        <InquiryThreadView
+          inquiry={inquiry}
+          viewerRole="teacher"
+          formatDate={formatDate}
+          onUpdated={handleInquiryUpdated}
+        />
+      </Card>
+    );
   };
 
   return (
@@ -99,12 +261,14 @@ export default function InquiriesManager() {
             Dotazy studentů z procvičování
           </h2>
           <p className="text-sm text-gray-500 font-medium mt-1">
-            Zde můžete reagovat na otázky a nejasnosti, které studenti odeslali během procvičování.
+            Zde můžete reagovat na otázky a nejasnosti, které studenti odeslali během procvičování, a
+            vést s nimi navazující konverzaci včetně matematických vzorců.
           </p>
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-center">
           <Button
+            type="button"
             variant="outline"
             size="sm"
             onClick={fetchInquiries}
@@ -120,6 +284,7 @@ export default function InquiriesManager() {
       {/* Tabs */}
       <div className="flex gap-2 p-1.5 bg-gray-100 rounded-2xl w-fit">
         <button
+          type="button"
           onClick={() => setActiveTab('pending')}
           className={`px-5 py-2.5 rounded-xl font-bold text-sm transition-all flex items-center gap-2 cursor-pointer ${
             activeTab === 'pending'
@@ -127,7 +292,10 @@ export default function InquiriesManager() {
               : 'text-gray-600 hover:text-[#1E1B18]'
           }`}
         >
-          <Clock size={16} className={activeTab === 'pending' ? 'text-amber-600' : 'text-gray-400'} />
+          <Clock
+            size={16}
+            className={activeTab === 'pending' ? 'text-amber-600' : 'text-gray-400'}
+          />
           <span>Čekající na odpověď</span>
           {pendingInquiries.length > 0 && (
             <span className="px-2 py-0.5 rounded-full text-xs font-black bg-amber-100 text-amber-900 ml-1">
@@ -137,6 +305,7 @@ export default function InquiriesManager() {
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('answered')}
           className={`px-5 py-2.5 rounded-xl font-bold text-sm transition-all flex items-center gap-2 cursor-pointer ${
             activeTab === 'answered'
@@ -166,223 +335,40 @@ export default function InquiriesManager() {
             <div className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto text-2xl mb-3">
               <StarYellowIcon size={28} />
             </div>
-            <h3 className="text-xl font-display font-black text-[#1E1B18]">Žádné nevyřízené dotazy</h3>
+            <h3 className="text-xl font-display font-black text-[#1E1B18]">
+              Žádné nevyřízené dotazy
+            </h3>
             <p className="text-gray-500 text-sm mt-1 max-w-md mx-auto">
               Všechny studentské dotazy z procvičování byly zodpovězeny. Skvělá práce!
             </p>
           </Card>
         ) : (
-          <div className="space-y-4">
-            {pendingInquiries.map((inquiry) => (
-              <Card key={inquiry.id} className="rounded-[2rem] border-none shadow-sm bg-white p-6 sm:p-7 space-y-4">
-                {/* Inquiry Header */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center font-bold text-sm">
-                      <TeamBlueIcon size={18} />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="font-bold text-gray-900 text-base">{inquiry.studentName || 'Student'}</h4>
-                        {inquiry.senderRole === 'teacher' && (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-800 border border-purple-200">
-                            Učitel / Test
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-gray-400 font-semibold">{formatDate(inquiry.createdAt)}</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200/60 flex items-center gap-1.5">
-                      <BookCyanIcon size={13} /> {inquiry.topic || 'Procvičování'}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-100 text-amber-900">
-                      Čeká na odpověď
-                    </span>
-                  </div>
-                </div>
-
-                {/* Question Context */}
-                <div className="bg-[#FAF7F0] p-4 rounded-2xl border border-gray-200/60 space-y-1">
-                  <div className="text-[11px] font-black uppercase tracking-wider text-gray-400">
-                    Úloha k procvičování
-                  </div>
-                  <p className="text-sm font-semibold text-gray-800">
-                    {inquiry.questionText}
-                  </p>
-                </div>
-
-                {/* Student's Question / Comment */}
-                <div className="bg-amber-50/70 p-4 rounded-2xl border border-amber-200/60 space-y-1">
-                  <div className="text-[11px] font-black uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
-                    <DialogCyanIcon size={14} /> Dotaz studenta
-                  </div>
-                  <p className="text-sm font-medium text-amber-950 whitespace-pre-wrap leading-relaxed">
-                    {inquiry.comment}
-                  </p>
-                </div>
-
-                {/* Teacher Reply Form */}
-                <div className="pt-2 space-y-3">
-                  <label className="block text-xs font-black uppercase tracking-wider text-gray-500">
-                    Tvoje odpověď pro studenta
-                  </label>
-                  <Textarea
-                    placeholder="Vysvětli studentovi postup, doporuč správný směr nebo odpověz na jeho dotaz..."
-                    value={replyTexts[inquiry.id] ?? ''}
-                    onChange={(e) => setReplyTexts(prev => ({ ...prev, [inquiry.id]: e.target.value }))}
-                    className="min-h-[100px] rounded-2xl border-gray-200 focus:border-[#1E1B18] bg-gray-50/60 p-4 text-sm"
-                  />
-                  <div className="flex justify-end">
-                    <Button
-                      onClick={() => handleSendReply(inquiry)}
-                      disabled={submittingId === inquiry.id || !replyTexts[inquiry.id]?.trim()}
-                      className="rounded-xl bg-[#1E1B18] hover:bg-[#332f2b] text-white font-bold h-11 px-6 flex items-center gap-2 cursor-pointer shadow-md disabled:opacity-40"
-                    >
-                      <Send size={15} />
-                      <span>{submittingId === inquiry.id ? 'Odesílání...' : 'Odeslat odpověď'}</span>
-                    </Button>
-                  </div>
-                </div>
-              </Card>
-            ))}
-          </div>
+          <div className="space-y-4">{pendingInquiries.map(renderInquiryCard)}</div>
         )
+      ) : answeredInquiries.length === 0 ? (
+        <Card className="rounded-[2rem] border-none shadow-sm bg-white p-12 text-center">
+          <div className="w-14 h-14 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center mx-auto text-2xl mb-3">
+            📭
+          </div>
+          <h3 className="text-xl font-display font-black text-[#1E1B18]">
+            Zatím žádné zodpovězené dotazy
+          </h3>
+          <p className="text-gray-500 text-sm mt-1 max-w-md mx-auto">
+            Jakmile odpovíte na dotaz studenta, zobrazí se v této záložce. Pokud student naváže
+            další zprávou, konverzace se automaticky vrátí do čekajících.
+          </p>
+        </Card>
       ) : (
-        answeredInquiries.length === 0 ? (
-          <Card className="rounded-[2rem] border-none shadow-sm bg-white p-12 text-center">
-            <div className="w-14 h-14 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center mx-auto text-2xl mb-3">
-              📭
-            </div>
-            <h3 className="text-xl font-display font-black text-[#1E1B18]">Zatím žádné zodpovězené dotazy</h3>
-            <p className="text-gray-500 text-sm mt-1 max-w-md mx-auto">
-              Jakmile odpovíte na dotaz studenta, archivuje se v této záložce.
-            </p>
-          </Card>
-        ) : (
-          <div className="space-y-4">
-            {answeredInquiries.map((inquiry) => {
-              const isEditing = editingReplyId === inquiry.id;
-
-              return (
-                <Card key={inquiry.id} className="rounded-[2rem] border-none shadow-sm bg-white p-6 sm:p-7 space-y-4">
-                  {/* Header */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-sm">
-                        <CorrectCyanIcon size={18} />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="font-bold text-gray-900 text-base">{inquiry.studentName || 'Student'}</h4>
-                          {inquiry.senderRole === 'teacher' && (
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-800 border border-purple-200">
-                              Učitel / Test
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-gray-400 font-semibold">{formatDate(inquiry.createdAt)}</p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <span className="px-3 py-1 rounded-full text-xs font-bold bg-gray-100 text-gray-700 flex items-center gap-1.5">
-                        <BookCyanIcon size={13} /> {inquiry.topic || 'Procvičování'}
-                      </span>
-                      <span className="px-2.5 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-emerald-100 text-emerald-800">
-                        Zodpovězeno
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Question Context */}
-                  <div className="bg-[#FAF7F0] p-4 rounded-2xl border border-gray-200/60 space-y-1">
-                    <div className="text-[11px] font-black uppercase tracking-wider text-gray-400">
-                      Úloha k procvičování
-                    </div>
-                    <p className="text-sm font-semibold text-gray-800">
-                      {inquiry.questionText}
-                    </p>
-                  </div>
-
-                  {/* Student Comment */}
-                  <div className="bg-gray-50 p-4 rounded-2xl border border-gray-200/60 space-y-1">
-                    <div className="text-[11px] font-black uppercase tracking-wider text-gray-500">
-                      Dotaz studenta:
-                    </div>
-                    <p className="text-sm font-medium text-gray-800 whitespace-pre-wrap">
-                      {inquiry.comment}
-                    </p>
-                  </div>
-
-                  {/* Teacher Reply */}
-                  {!isEditing ? (
-                    <div className="bg-emerald-50/60 p-4 rounded-2xl border border-emerald-200/70 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <div className="text-[11px] font-black uppercase tracking-wider text-emerald-800 flex items-center gap-1.5">
-                          <span>Odpověď lektora ({inquiry.repliedByName || 'Lektor'})</span>
-                          {inquiry.repliedAt && (
-                            <span className="text-gray-400 font-normal">
-                              • {formatDate(inquiry.repliedAt)}
-                            </span>
-                          )}
-                        </div>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setEditingReplyId(inquiry.id);
-                            setReplyTexts(prev => ({ ...prev, [inquiry.id]: inquiry.reply || '' }));
-                          }}
-                          className="h-7 text-xs font-bold text-gray-600 hover:text-black flex items-center gap-1 rounded-lg"
-                        >
-                          <Edit3 size={13} />
-                          <span>Upravit odpověď</span>
-                        </Button>
-                      </div>
-                      <p className="text-sm font-medium text-emerald-950 whitespace-pre-wrap leading-relaxed">
-                        {inquiry.reply}
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="pt-2 space-y-3">
-                      <label className="block text-xs font-black uppercase tracking-wider text-gray-500">
-                        Upravit odpověď pro studenta
-                      </label>
-                      <Textarea
-                        value={replyTexts[inquiry.id] ?? inquiry.reply ?? ''}
-                        onChange={(e) => setReplyTexts(prev => ({ ...prev, [inquiry.id]: e.target.value }))}
-                        className="min-h-[100px] rounded-2xl border-gray-200 focus:border-[#1E1B18] bg-white p-4 text-sm"
-                      />
-                      <div className="flex justify-end gap-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setEditingReplyId(null)}
-                          className="rounded-xl font-bold h-10 px-4"
-                        >
-                          Zrušit
-                        </Button>
-                        <Button
-                          size="sm"
-                          onClick={() => handleSendReply(inquiry)}
-                          disabled={submittingId === inquiry.id || !replyTexts[inquiry.id]?.trim()}
-                          className="rounded-xl bg-[#1E1B18] hover:bg-[#332f2b] text-white font-bold h-10 px-5 flex items-center gap-2 cursor-pointer shadow-md"
-                        >
-                          <Send size={14} />
-                          <span>{submittingId === inquiry.id ? 'Ukládání...' : 'Uložit změny'}</span>
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </Card>
-              );
-            })}
-          </div>
-        )
+        <div className="space-y-4">{answeredInquiries.map(renderInquiryCard)}</div>
       )}
+
+      {/* Full Question Details Modal */}
+      <InquiryQuestionModal
+        inquiry={modalInquiry}
+        isOpen={Boolean(modalInquiry)}
+        onClose={() => setModalInquiry(null)}
+        viewerRole="teacher"
+      />
     </div>
   );
 }

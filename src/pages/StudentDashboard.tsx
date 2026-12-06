@@ -41,7 +41,7 @@ import { db } from '../lib/firebase';
 import { collection, query, where, onSnapshot, limit } from 'firebase/firestore';
 import { toast } from 'sonner';
 import { getPersonalizedRecommendations, RecommendedPracticeItem } from '../services/recommendationService';
-import { fetchPracticeCatalog } from '../services/practiceService';
+import { fetchPracticeCatalog, isGuestDemoSubtopic } from '../services/practiceService';
 import {
   trackSectionClick,
   trackPurchase,
@@ -221,6 +221,7 @@ export default function StudentDashboard() {
   const [todos, setTodos] = useState<any[]>([]);
   const [syncingLessonId, setSyncingLessonId] = useState<string | null>(null);
   const [firstDemoSubtopicId, setFirstDemoSubtopicId] = useState<string | null>(null);
+  const [demoSubtopicIds, setDemoSubtopicIds] = useState<string[]>([]);
 
   // Personalized practice recommendations
   const [recommendedItems, setRecommendedItems] = useState<RecommendedPracticeItem[]>([]);
@@ -238,6 +239,7 @@ export default function StudentDashboard() {
         if (isMounted) {
           setRecommendedItems(items);
           setFirstDemoSubtopicId(catalog?.firstDemoSubtopicId ?? null);
+          setDemoSubtopicIds(Array.isArray(catalog?.demoSubtopicIds) ? catalog.demoSubtopicIds : []);
         }
       } catch (err) {
         console.error('Failed to load personalized recommendations:', err);
@@ -567,7 +569,12 @@ export default function StudentDashboard() {
               ) : (
                 <div className="space-y-2.5">
                   {recommendedItems.slice(0, 3).map((item, index) => {
-                    const isLockedForGuest = !user && (firstDemoSubtopicId ? item.subtopicId !== firstDemoSubtopicId : index > 0);
+                    const hasBackendDemoCatalog = demoSubtopicIds.length > 0 || Boolean(firstDemoSubtopicId);
+                    const isLockedForGuest = !user && (
+                      hasBackendDemoCatalog
+                        ? !isGuestDemoSubtopic(item.subtopicId, { firstDemoSubtopicId, demoSubtopicIds })
+                        : index > 0
+                    );
                     const isStudyLocked = !hasPaidOrTeacherAccess;
 
                     const badgeStyles = {
@@ -799,6 +806,7 @@ export default function StudentDashboard() {
                 <StudentInquiriesSection
                   inquiries={inquiries}
                   onMarkAsRead={handleMarkAsRead}
+                  onRefresh={loadInquiries}
                   formatDate={formatDate}
                 />
               )

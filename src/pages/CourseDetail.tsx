@@ -48,13 +48,13 @@ export default function CourseDetail() {
         if (data) {
           setDynamicPageSeo({
             pagePath: `/courses/${data.id}`,
-            pageTitle: `${data.title} | Kurz ProEdu`,
+            pageTitle: `${data.title} | ProEducator`,
             description: data.description || 'Živý přípravný kurz na přijímací zkoušky CERMAT.',
             indexable: true,
           });
         } else {
           updateSeoMeta({
-            title: 'Kurz nebyl nalezen | ProEdu',
+            title: 'Kurz nebyl nalezen | ProEducator',
             canonicalPath: `/courses/${id}`,
             indexable: false,
           });

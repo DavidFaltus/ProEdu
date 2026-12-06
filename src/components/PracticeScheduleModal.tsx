@@ -86,7 +86,8 @@ export default function PracticeScheduleModal({
   existingTodos = [],
   onScheduleSaved,
 }: PracticeScheduleModalProps) {
-  const { user, isPremium, openAuthModal } = useAuth();
+  const { user, isPremium, isCourseUser, isTeacher, openAuthModal } = useAuth();
+  const hasScheduleAccess = isPremium || isCourseUser || isTeacher;
 
   // Catalog state for picking additional topics/subtopics
   const [catalogSubject, setCatalogSubject] = useState<'Matematika' | 'Čeština'>(
@@ -122,9 +123,9 @@ export default function PracticeScheduleModal({
   const [isSaving, setIsSaving] = useState(false);
   const [isPaywallOpen, setIsPaywallOpen] = useState(false);
 
-  // Initialize selections whenever modal opens
+  // Initialize selections whenever modal opens for users with schedule access
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !hasScheduleAccess) return;
 
     const visibleInitialSubtopics = (initialSubtopics || []).filter(sub => !sub.isHidden);
     const defaultReps = visibleInitialSubtopics.length > 1 ? 3 : 5;
@@ -150,11 +151,11 @@ export default function PracticeScheduleModal({
     setCatalogSubject(initialSubject);
     setStartPreset('today');
     setCustomStartDateStr(format(new Date(), 'yyyy-MM-dd'));
-  }, [isOpen, initialSubject, initialTopic, initialSubtopics]);
+  }, [isOpen, hasScheduleAccess, initialSubject, initialTopic, initialSubtopics]);
 
   // Load catalog when picker is expanded or no initial subtopics
   useEffect(() => {
-    if (!isOpen || !isPickerExpanded) return;
+    if (!isOpen || !hasScheduleAccess || !isPickerExpanded) return;
 
     let active = true;
     async function fetchCatalog() {
@@ -188,7 +189,7 @@ export default function PracticeScheduleModal({
     return () => {
       active = false;
     };
-  }, [isOpen, isPickerExpanded, catalogSubject]);
+  }, [isOpen, hasScheduleAccess, isPickerExpanded, catalogSubject]);
 
   const effectiveStartDate = useMemo(() => {
     const now = new Date();
@@ -384,14 +385,26 @@ export default function PracticeScheduleModal({
       return;
     }
 
-    if (!isPremium) {
-      // Open PRO Paywall modal; user can see their preview and unlock saving with PRO
+    if (!hasScheduleAccess) {
       setIsPaywallOpen(true);
       return;
     }
 
     await executeSaveSchedule();
   };
+
+  // Uživatelům bez předplatného se plánovač vůbec nezobrazí — otevře se rovnou modal pro koupi předplatného
+  if (!hasScheduleAccess) {
+    return (
+      <UnifiedPaywallModal
+        isOpen={isOpen}
+        onClose={onClose}
+        type="premium"
+        title="Chytrý studijní plánovač v kalendáři"
+        description="Staň se jedním z prvních podporovatelů platformy, zafixuj si poloviční cenu 99 Kč/měsíc napořád a získej okamžitý přístup ke všem nástrojům bez limitu žolíků."
+      />
+    );
+  }
 
   return (
     <>

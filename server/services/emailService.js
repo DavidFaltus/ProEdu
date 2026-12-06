@@ -1065,3 +1065,108 @@ export async function sendSubscriptionCancelledEmail({ to, name, periodEnd, imme
       : 'Ahoj, tvoje automatické platby jsme zrušili a předplatné skončilo. Z tvé platební karty už žádná další platba neproběhne.'
   });
 }
+
+export function resolveContactFormRecipient(explicitTo = undefined) {
+  const candidates = [
+    explicitTo,
+    process.env.CONTACT_FORM_EMAIL,
+    process.env.ADMIN_EMAIL,
+    process.env.BUG_REPORT_EMAIL
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || /[\r\n\0]/.test(raw)) continue;
+    const trimmed = raw.trim();
+    if (trimmed && isStrictSingleEmail(trimmed)) {
+      return trimmed;
+    }
+  }
+  return '';
+}
+
+/**
+ * 9. Šablona: Dotaz z kontaktního formuláře aplikace ProEducator
+ */
+export async function sendContactFormEmail({
+  to = undefined,
+  senderName,
+  senderEmail,
+  subject,
+  message,
+  authenticatedUid = null
+}) {
+  const recipient = resolveContactFormRecipient(to);
+  if (!recipient) {
+    console.warn('[EmailService] CONTACT_FORM_EMAIL / ADMIN_EMAIL není nakonfigurováno — kontaktní e-mail nebyl odeslán.');
+    return {
+      success: false,
+      skipped: true,
+      simulated: false,
+      error: 'Příjemce kontaktního formuláře není na serveru nakonfigurován.'
+    };
+  }
+
+  const cleanName = String(senderName || '').replace(/[\r\n]+/g, ' ').trim();
+  const cleanEmail = String(senderEmail || '').trim();
+  const cleanSubject = String(subject || '').replace(/[\r\n]+/g, ' ').trim();
+  const cleanMessage = String(message || '').trim();
+
+  const safeName = escapeHtml(cleanName || 'Návštěvník');
+  const safeEmail = escapeHtml(cleanEmail);
+  const safeSubject = escapeHtml(cleanSubject || 'Dotaz z kontaktního formuláře');
+  const safeMessageHtml = escapeHtml(cleanMessage).replace(/\r?\n/g, '<br />');
+  const mailtoUrl = sanitizeHttpUrl(`mailto:${cleanEmail}`, { allowMailto: true });
+  const safeUidNote = authenticatedUid
+    ? `<div style="margin-top:6px;font-size:12px;color:#64748b;">Přihlášený účet UID: ${escapeHtml(String(authenticatedUid))}</div>`
+    : '';
+
+  const emailSubject = `[ProEducator Kontakt] ${cleanSubject || 'Nový dotaz'}`;
+  const headline = 'Nová zpráva z kontaktního formuláře';
+  const subheadline = `Odesílatel: ${cleanName || 'Návštěvník'}`;
+  const previewText = `${cleanName}: ${cleanSubject}`.slice(0, 140);
+
+  const bodyHtml = `
+    <p style="margin:0 0 16px;">Z kontaktního formuláře v aplikaci <strong style="color:#26354d;">ProEducator</strong> přišla nová zpráva.</p>
+
+    <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:16px;padding:16px 20px;margin-bottom:18px;font-size:14px;line-height:1.6;">
+      <div><strong>Jméno:</strong> ${safeName}</div>
+      <div><strong>E-mail:</strong> ${mailtoUrl ? `<a href="${escapeHtml(mailtoUrl)}" style="color:#2B44B8;text-decoration:underline;">${safeEmail}</a>` : safeEmail}</div>
+      <div><strong>Předmět:</strong> ${safeSubject}</div>
+      ${safeUidNote}
+    </div>
+
+    <div style="background-color:#fffdf7;border:1px solid #f1dc8a;border-radius:16px;padding:18px 20px;font-size:15px;line-height:1.65;color:#1e293b;">
+      ${safeMessageHtml}
+    </div>
+
+    <p style="margin:16px 0 0;font-size:13px;color:#64748b;">
+      Na tuto zprávu můžete odpovědět přímo tlačítkem <strong>Odpovědět</strong> (Reply-To je nastaveno na e-mail odesílatele).
+    </p>
+  `;
+
+  const html = renderBrandedEmailLayout({
+    accentColor: '#ff6b35',
+    linkColor: '#2B44B8',
+    previewText,
+    headline,
+    subheadline,
+    bodyHtml
+  });
+
+  const text = [
+    'Nová zpráva z kontaktního formuláře ProEducator',
+    `Jméno: ${cleanName}`,
+    `E-mail: ${cleanEmail}`,
+    `Předmět: ${cleanSubject}`,
+    authenticatedUid ? `UID: ${authenticatedUid}` : '',
+    '',
+    cleanMessage
+  ].filter(Boolean).join('\n');
+
+  return sendEmail({
+    to: recipient,
+    replyTo: isStrictSingleEmail(cleanEmail) ? cleanEmail : undefined,
+    subject: emailSubject,
+    html,
+    text
+  });
+}

@@ -14,6 +14,7 @@ import {
   BugBlueIcon,
 } from '../components/common/CustomIcon';
 import PracticeManager from '../components/admin/PracticeManager';
+import CermatTestsManager from '../components/admin/CermatTestsManager';
 import MaterialsManager from '../components/admin/MaterialsManager';
 import InquiriesManager from '../components/admin/InquiriesManager';
 import LiveLessonsManager from '../components/admin/LiveLessonsManager';
@@ -29,7 +30,7 @@ import { LiveLesson } from '../types';
 export default function TeacherDashboard() {
   const { profile: userProfile, isTeacher, loading: authLoading } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
-  const validTabs = ['practices', 'materials', 'students', 'inquiries', 'lessons', 'courses', 'surveys', 'orders', 'bugReports'];
+  const validTabs = ['practices', 'cermatTests', 'materials', 'students', 'inquiries', 'lessons', 'courses', 'surveys', 'orders', 'bugReports'];
   const tabParam = searchParams.get('tab');
   const activeTab = tabParam && validTabs.includes(tabParam) ? tabParam : 'practices';
 
@@ -40,6 +41,7 @@ export default function TeacherDashboard() {
   const [loadingLessons, setLoadingLessons] = useState(true);
 
   const handleTabChange = (value: string) => {
+    if (value === activeTab) return;
     setSearchParams({ tab: value });
   };
 
@@ -138,6 +140,13 @@ export default function TeacherDashboard() {
             <span>Procvičování</span>
           </TabsTrigger>
           <TabsTrigger 
+            value="cermatTests" 
+            className="shrink-0 rounded-xl data-[state=active]:bg-white data-[state=active]:text-[#2B44B8] data-[state=active]:shadow-sm data-[state=active]:border-[#2B44B8]/20 border border-transparent px-3.5 sm:px-4 py-2 sm:py-2.5 flex items-center gap-2 font-bold text-xs sm:text-sm transition-all"
+          >
+            <SurveyBlueIcon size={17} />
+            <span>Testy</span>
+          </TabsTrigger>
+          <TabsTrigger 
             value="materials" 
             className="shrink-0 rounded-xl data-[state=active]:bg-white data-[state=active]:text-[#0F5238] data-[state=active]:shadow-sm data-[state=active]:border-[#0F5238]/20 border border-transparent px-3.5 sm:px-4 py-2 sm:py-2.5 flex items-center gap-2 font-bold text-xs sm:text-sm transition-all"
           >
@@ -209,6 +218,10 @@ export default function TeacherDashboard() {
             <PracticeManager userId={userProfile?.uid || ''} />
           </TabsContent>
 
+          <TabsContent value="cermatTests">
+            <CermatTestsManager />
+          </TabsContent>
+
           <TabsContent value="materials">
             <MaterialsManager userId={userProfile?.uid || ''} />
           </TabsContent>
@@ -218,7 +231,7 @@ export default function TeacherDashboard() {
           </TabsContent>
 
           <TabsContent value="inquiries">
-            <InquiriesManager />
+            <InquiriesManager onInquiryUpdated={loadInquiries} />
           </TabsContent>
 
           <TabsContent value="lessons">

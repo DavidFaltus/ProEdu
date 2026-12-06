@@ -17,7 +17,8 @@ import {
   StarYellowIcon, 
   TeamBlueIcon,
   CorrectCyanIcon,
-  JokerBlueIcon
+  JokerBlueIcon,
+  SurveyBlueIcon
 } from './common/CustomIcon';
 import { cn } from '../lib/utils';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog';
@@ -70,6 +71,12 @@ export default function StudentSidebar({ onNavigate, className }: StudentSidebar
       path: '/practice',
       icon: BrainPinkIcon,
       active: location.pathname.startsWith('/practice')
+    },
+    {
+      name: 'Testy',
+      path: '/testy',
+      icon: SurveyBlueIcon,
+      active: location.pathname.startsWith('/testy')
     },
     {
       name: 'Materiály',

@@ -83,6 +83,17 @@ function createApiError(message: string, status: number, code?: string, extra?: 
 // SECURE BACKEND PRACTICE & MATERIALS CATALOG APIs
 // -------------------------------------------------------------
 
+export function isGuestDemoSubtopic(
+  subtopicId: string | null | undefined,
+  catalog: { firstDemoSubtopicId?: string | null; demoSubtopicIds?: string[] } | null | undefined
+): boolean {
+  if (!subtopicId || !catalog) return false;
+  if (Array.isArray(catalog.demoSubtopicIds) && catalog.demoSubtopicIds.includes(subtopicId)) {
+    return true;
+  }
+  return Boolean(catalog.firstDemoSubtopicId && catalog.firstDemoSubtopicId === subtopicId);
+}
+
 export async function fetchPracticeCatalog(options?: {
   subject?: string;
   includeHidden?: boolean;
@@ -271,25 +282,65 @@ export async function finishPracticeSessionApi(payload: {
   percentage: number;
   streak?: number;
 }> {
-  const token = await auth.currentUser?.getIdToken().catch(() => null);
-  if (!token) {
+  const currentUser = auth.currentUser;
+  const initialToken = await currentUser?.getIdToken().catch(() => null);
+  if (!initialToken) {
     throw createApiError('Pro uložení výsledku se musíte přihlásit.', 401, 'AUTH_REQUIRED');
   }
-  const res = await fetch('/api/practice/finish', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
+
+  const postFinish = async (token: string): Promise<Response> => {
+    try {
+      return await fetch('/api/practice/finish', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      throw createApiError(
+        'Nepodařilo se spojit se serverem. Zkontroluj připojení k internetu a zkus výsledek uložit znovu.',
+        0,
+        'NETWORK_ERROR'
+      );
+    }
+  };
+
+  let res = await postFinish(initialToken);
+
+  // Pokud server vrátil 401 (např. krátce expirovaný token), zkusíme jednou vynutit obnovení tokenu
+  if (res.status === 401 && currentUser) {
+    const refreshedToken = await currentUser.getIdToken(true).catch(() => null);
+    if (refreshedToken && refreshedToken !== initialToken) {
+      res = await postFinish(refreshedToken);
+    }
+  }
+
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    const serverMessage =
+      typeof data?.error === 'string' && data.error.trim().length > 0
+        ? data.error.trim()
+        : '';
+
+    let fallbackMessage = 'Nepodařilo se uložit výsledek procvičování. Zkus to prosím znovu.';
+    if (res.status === 401) {
+      fallbackMessage = 'Tvé přihlášení vypršelo. Přihlas se prosím znovu a zkus výsledek uložit znovu.';
+    } else if (res.status === 403) {
+      fallbackMessage = 'Nemáš oprávnění uložit tento výsledek (nebo došly denní žolíky).';
+    } else if (res.status === 429) {
+      fallbackMessage = 'Příliš mnoho pokusů o uložení. Počkej prosím chvíli a zkus to znovu.';
+    } else if (res.status >= 500) {
+      fallbackMessage = 'Na serveru došlo k dočasné chybě při ukládání výsledku. Zkus to prosím za chvíli znovu.';
+    }
+
     throw createApiError(
-      data.error || 'Nepodařilo se uložit výsledek procvičování.',
+      serverMessage || fallbackMessage,
       res.status,
-      data.code,
-      data
+      data?.code,
+      data && typeof data === 'object' ? data : undefined
     );
   }
   return data;
@@ -1862,15 +1913,20 @@ function getLocalStorage(): Storage | null {
   return null;
 }
 
-function sanitizeFirestoreMap(obj: Record<string, any>): Record<string, any> {
+const MAX_ACTIVE_PRACTICE_ITEMS = 500;
+
+function sanitizeFirestoreMap(obj: Record<string, any>, maxEntries?: number): Record<string, any> {
   const result: Record<string, any> = {};
+  let count = 0;
   for (const [k, v] of Object.entries(obj)) {
+    if (typeof maxEntries === 'number' && count >= maxEntries) break;
     if (v !== undefined && v !== null) {
       if (typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
         result[k] = sanitizeFirestoreMap(v);
       } else {
         result[k] = v;
       }
+      count += 1;
     }
   }
   return result;
@@ -1883,11 +1939,39 @@ export async function saveActivePracticeSession(session: ActivePracticeSession):
   const studentId = session.studentId || currentAuthUid || '';
   const storageKey = getActivePracticeStorageKey(studentId || 'guest', session.subtopicId);
 
+  const safeQuestionIds = Array.isArray(session.questionIds)
+    ? session.questionIds
+        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        .slice(0, MAX_ACTIVE_PRACTICE_ITEMS)
+    : [];
+  const safeTotalCount = Math.min(
+    MAX_ACTIVE_PRACTICE_ITEMS,
+    Math.max(0, Math.round(Number(session.totalCount) || safeQuestionIds.length || 0))
+  );
+  const safeCurrentIndex = Math.min(
+    MAX_ACTIVE_PRACTICE_ITEMS,
+    Math.max(0, Math.round(Number(session.currentIndex) || 0))
+  );
+  const safeAnsweredCount = Math.min(
+    MAX_ACTIVE_PRACTICE_ITEMS,
+    Math.max(0, Math.round(Number(session.answeredCount) || 0))
+  );
+  const safeBookmarkedIndices = Array.isArray(session.bookmarkedIndices)
+    ? session.bookmarkedIndices
+        .filter((idx): idx is number => typeof idx === 'number' && Number.isFinite(idx) && idx >= 0)
+        .slice(0, MAX_ACTIVE_PRACTICE_ITEMS)
+    : [];
+
   // 1. LocalStorage backup scoped by studentId (nebo 'guest')
   try {
     const localPayload = {
       ...session,
       studentId,
+      questionIds: safeQuestionIds,
+      currentIndex: safeCurrentIndex,
+      answeredCount: safeAnsweredCount,
+      totalCount: safeTotalCount,
+      bookmarkedIndices: safeBookmarkedIndices,
       updatedAt: new Date().toISOString()
     };
     const storage = getLocalStorage();
@@ -1895,34 +1979,45 @@ export async function saveActivePracticeSession(session: ActivePracticeSession):
       storage.setItem(storageKey, JSON.stringify(localPayload));
     }
   } catch (localErr) {
-    console.warn('Could not save active practice session to localStorage:', localErr);
+    console.warn('[saveActivePracticeSession] LocalStorage backup failed:', {
+      storageKey,
+      subtopicId: session.subtopicId,
+      error: (localErr as any)?.message || localErr,
+    });
   }
 
   // 2. Firestore persistence for authenticated students
   if (currentAuthUid && studentId === currentAuthUid) {
+    const docId = `${studentId}_${session.subtopicId}`;
     try {
-      const docId = `${studentId}_${session.subtopicId}`;
       const docRef = doc(db, 'activePracticeSessions', docId);
 
       const firestorePayload = {
         studentId,
-        subtopicId: session.subtopicId,
-        topicId: session.topicId || '',
-        subjectId: session.subjectId || '',
-        questionIds: Array.isArray(session.questionIds) ? session.questionIds : [],
-        currentIndex: Math.max(0, Number(session.currentIndex) || 0),
-        answeredCount: Math.max(0, Number(session.answeredCount) || 0),
-        totalCount: Math.max(0, Number(session.totalCount) || 0),
-        answersMap: sanitizeFirestoreMap(session.answersMap || {}),
-        openInputs: sanitizeFirestoreMap(session.openInputs || {}),
-        showHintMap: sanitizeFirestoreMap(session.showHintMap || {}),
-        bookmarkedIndices: Array.isArray(session.bookmarkedIndices) ? session.bookmarkedIndices : [],
+        subtopicId: String(session.subtopicId).slice(0, 128),
+        topicId: String(session.topicId || '').slice(0, 128),
+        subjectId: String(session.subjectId || '').slice(0, 128),
+        questionIds: safeQuestionIds,
+        currentIndex: safeCurrentIndex,
+        answeredCount: safeAnsweredCount,
+        totalCount: safeTotalCount,
+        answersMap: sanitizeFirestoreMap(session.answersMap || {}, MAX_ACTIVE_PRACTICE_ITEMS),
+        openInputs: sanitizeFirestoreMap(session.openInputs || {}, MAX_ACTIVE_PRACTICE_ITEMS),
+        showHintMap: sanitizeFirestoreMap(session.showHintMap || {}, MAX_ACTIVE_PRACTICE_ITEMS),
+        bookmarkedIndices: safeBookmarkedIndices,
         updatedAt: Timestamp.now()
       };
 
       await setDoc(docRef, firestorePayload);
-    } catch (firestoreErr) {
-      console.warn('Could not save active practice session to Firestore:', firestoreErr);
+    } catch (firestoreErr: any) {
+      console.warn('[saveActivePracticeSession] Firestore save failed:', {
+        docId,
+        subtopicId: session.subtopicId,
+        questionCount: safeQuestionIds.length,
+        answeredCount: safeAnsweredCount,
+        code: firestoreErr?.code || 'unknown',
+        message: firestoreErr?.message || String(firestoreErr),
+      });
     }
   }
 }

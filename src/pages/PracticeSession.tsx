@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   ArrowLeft, RotateCcw, 
-  ArrowRight, ChevronLeft, ChevronRight, Send, Bookmark, Clock, Eye
+  ArrowRight, ChevronLeft, ChevronRight, Send, Bookmark, Clock, Eye, X, AlertTriangle, Loader2, CheckCircle2
 } from 'lucide-react';
 import {
   BookCyanIcon,
@@ -29,13 +29,16 @@ import {
   fetchPracticeCatalog, fetchSubtopicQuestions, checkPracticeAnswerApi,
   revealPracticeSolutionApi, finishPracticeSessionApi, sampleQuestionsForPractice,
   saveActivePracticeSession, getActivePracticeSession, deleteActivePracticeSession,
-  getActivePracticeStorageKey
+  getActivePracticeStorageKey, getQuestionById, isGuestDemoSubtopic
 } from '../services/practiceService';
-import { submitInquiry } from '../services/inquiryService';
+import { submitInquiry, MAX_INQUIRY_COMMENT_LENGTH } from '../services/inquiryService';
 import { sanitizeSvg } from '../utils/svgUtils';
 import { cn } from '../lib/utils';
 import { PracticeSubtopic, PracticeQuestion, ActivePracticeSession } from '../types';
 import { MathRenderer } from '../components/common/MathRenderer';
+import QuickFormulaToolbar from '../components/admin/QuickFormulaToolbar';
+import { validateLatexSyntax } from '../utils/mathPreprocessor';
+import { insertFormulaSnippet, preserveMathLineBreaks } from '../utils/formulaInsert';
 import { evaluateStudentAnswer } from '../utils/mathEvaluator';
 import RewardedAdModal from '../components/common/RewardedAdModal';
 import MandatorySetPromoModal from '../components/common/MandatorySetPromoModal';
@@ -86,6 +89,8 @@ const getSafeExternalUrl = (rawUrl?: string | null): string | null => {
 
 export default function PracticeSession() {
   const { subtopicId } = useParams<{ subtopicId: string }>();
+  const [searchParams] = useSearchParams();
+  const targetQuestionId = searchParams.get('questionId')?.trim() || '';
   const authCtx = useAuth();
   const { 
     user, 
@@ -136,6 +141,11 @@ export default function PracticeSession() {
   const [inquiryComment, setInquiryComment] = useState('');
   const [isSubmittingInquiry, setIsSubmittingInquiry] = useState(false);
   const [askedInquirySet, setAskedInquirySet] = useState<Set<number>>(new Set());
+  const [showInquiryFormulaToolbar, setShowInquiryFormulaToolbar] = useState(false);
+  const inquiryTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Deep-link banner state when opened via ?questionId=...
+  const [deepLinkBannerInfo, setDeepLinkBannerInfo] = useState<{ questionId: string; found: boolean } | null>(null);
 
   // Bookmarked / marked questions for later review
   const [bookmarkedSet, setBookmarkedSet] = useState<Set<number>>(new Set());
@@ -156,7 +166,17 @@ export default function PracticeSession() {
   const sliderButtonRefs = useRef<Record<number, HTMLButtonElement | null>>({});
 
   const [isCompleted, setIsCompleted] = useState(false);
+  const [isSavingFinish, setIsSavingFinish] = useState(false);
+  const [finishSaveError, setFinishSaveError] = useState<string | null>(null);
+  const [finishSaved, setFinishSaved] = useState(false);
   const sessionStartTimeRef = useRef<number>(Date.now());
+  const finishDurationSecondsRef = useRef<number | null>(null);
+  const hasTrackedCompleteRef = useRef(false);
+  const hasShownPromoForFinishRef = useRef(false);
+
+  const submittedCount = Object.values(answersMap).filter(a => a?.isSubmitted).length;
+  const hasRevealedSolution = Object.values(answersMap).some(a => a?.solutionRevealed);
+  const hasSessionProgressToKeep = submittedCount > 0 || hasRevealedSolution;
 
   useEffect(() => {
     async function loadData() {
@@ -168,8 +188,15 @@ export default function PracticeSession() {
       setIsGuestDemoBlocked(false);
       setIsGuestLimitReached(false);
       setIsCompleted(false);
+      setIsSavingFinish(false);
+      setFinishSaveError(null);
+      setFinishSaved(false);
+      finishDurationSecondsRef.current = null;
+      hasTrackedCompleteRef.current = false;
+      hasShownPromoForFinishRef.current = false;
       setPendingResumeSession(null);
       setIsResumeModalOpen(false);
+      setDeepLinkBannerInfo(null);
       setAnswersMap({});
       setOpenInputs({});
       setShowHintMap({});
@@ -185,7 +212,7 @@ export default function PracticeSession() {
         const subData = catalog.subtopics.find(s => s.id === subtopicId) || null;
         setSubtopic(subData);
 
-        if (!user && (!catalog.firstDemoSubtopicId || subtopicId !== catalog.firstDemoSubtopicId)) {
+        if (!user && !isGuestDemoSubtopic(subtopicId, catalog)) {
           perfTrace.stop({ status: 'guest_demo_blocked' });
           setIsGuestDemoBlocked(true);
           setQuestions([]);
@@ -229,7 +256,7 @@ export default function PracticeSession() {
           (hasSubmittedInSession || activeSession.answeredCount > 0 || hasInputsInSession)
         );
 
-        if (hasValidSession && activeSession) {
+        if (!targetQuestionId && hasValidSession && activeSession) {
           const qMap = new Map(qData.map(q => [q.id, q]));
           const restoredQuestions = activeSession.questionIds
             .map(id => qMap.get(id))
@@ -244,14 +271,53 @@ export default function PracticeSession() {
           }
         }
 
-        const sampled = sampleQuestionsForPractice(qData, subData?.practiceConfig);
+        let sampled = sampleQuestionsForPractice(qData, subData?.practiceConfig);
+        let initialIndex = 0;
+
+        if (targetQuestionId) {
+          let targetIdx = sampled.findIndex(q => q.id === targetQuestionId);
+          if (targetIdx === -1) {
+            const fromSubtopic = qData.find(q => q.id === targetQuestionId);
+            if (fromSubtopic) {
+              sampled = [fromSubtopic, ...sampled];
+              targetIdx = 0;
+            } else if (user) {
+              try {
+                const fallbackQuestion = await getQuestionById(targetQuestionId);
+                if (fallbackQuestion) {
+                  const fallbackSubtopicId = fallbackQuestion.subtopicId?.trim();
+                  if (fallbackSubtopicId && fallbackSubtopicId !== subtopicId) {
+                    navigate(
+                      `/practice/session/${encodeURIComponent(fallbackSubtopicId)}?questionId=${encodeURIComponent(fallbackQuestion.id)}`,
+                      { replace: true }
+                    );
+                    return;
+                  }
+                  sampled = [fallbackQuestion, ...sampled];
+                  targetIdx = 0;
+                }
+              } catch (fallbackErr) {
+                console.warn('Deep-link fallback question fetch failed:', fallbackErr);
+              }
+            }
+          }
+
+          if (targetIdx !== -1) {
+            initialIndex = targetIdx;
+            setDeepLinkBannerInfo({ questionId: targetQuestionId, found: true });
+          } else {
+            setDeepLinkBannerInfo({ questionId: targetQuestionId, found: false });
+          }
+        }
+
         setQuestions(sampled);
+        setCurrentIndex(initialIndex);
         sessionStartTimeRef.current = Date.now();
 
         if (subData) {
           setDynamicPageSeo({
             pagePath: `/practice/session/${subData.id}`,
-            pageTitle: `Procvičování: ${subData.title} (${subData.subjectId}) | ProEdu`,
+            pageTitle: `Procvičování: ${subData.title} | ProEducator`,
             indexable: false,
           });
           trackPracticeStart({
@@ -275,14 +341,29 @@ export default function PracticeSession() {
       }
     }
     loadData();
-  }, [subtopicId, user?.uid, isTeacher]);
+  }, [subtopicId, user?.uid, isTeacher, targetQuestionId]);
 
-  // Pokud student vstoupí do procvičování s 0 žolíky a vyčerpaným limitem videí, nepouštíme ho dovnitř a přesměrujeme na hlavní stránku
+  // Pokud student vstoupí do procvičování s 0 žolíky a vyčerpaným limitem videí, nepouštíme ho dovnitř
+  // pouze tehdy, když ještě neodevzdal žádnou odpověď ani neodkryl vzorové řešení (a nemá k navázání rozpracovanou relaci).
+  // Pokud už v této relaci něco zodpověděl nebo odkryl vzorové řešení, zůstane na stránce, aby mohl úlohu vyhodnotit a uložit.
   useEffect(() => {
-    if (!loading && isOutOfJokersAndVideos) {
+    const hasPendingResumeWithAnswers = Boolean(
+      isResumeModalOpen &&
+      pendingResumeSession &&
+      (pendingResumeSession.answeredCount > 0 ||
+        Object.values(pendingResumeSession.answersMap || {}).some(a => a?.isSubmitted || a?.solutionRevealed))
+    );
+    if (
+      !loading &&
+      isOutOfJokersAndVideos &&
+      !isCompleted &&
+      submittedCount === 0 &&
+      !hasRevealedSolution &&
+      !hasPendingResumeWithAnswers
+    ) {
       navigate('/', { replace: true, state: { showDailyLimitModal: true } });
     }
-  }, [loading, isOutOfJokersAndVideos, navigate]);
+  }, [loading, isOutOfJokersAndVideos, isCompleted, submittedCount, hasRevealedSolution, isResumeModalOpen, pendingResumeSession, navigate]);
 
   // Auto-scroll slider when currentIndex changes
   useEffect(() => {
@@ -468,7 +549,14 @@ export default function PracticeSession() {
     setShowHintMap({});
     setBookmarkedSet(new Set());
     setIsCompleted(false);
+    setIsSavingFinish(false);
+    setFinishSaveError(null);
+    setFinishSaved(false);
+    finishDurationSecondsRef.current = null;
+    hasTrackedCompleteRef.current = false;
+    hasShownPromoForFinishRef.current = false;
     setIsMandatoryPromoOpen(false);
+    setDeepLinkBannerInfo(null);
     sessionStartTimeRef.current = Date.now();
     setPendingResumeSession(null);
     setIsResumeModalOpen(false);
@@ -478,7 +566,7 @@ export default function PracticeSession() {
   // Synchronous localStorage backup on tab close (scoped strictly by uid/'guest')
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (!subtopic || questions.length === 0 || isCompleted) return;
+      if (!subtopic || questions.length === 0 || (isCompleted && !finishSaveError)) return;
       const answeredCount = Object.values(answersMap).filter(a => a.isSubmitted).length;
       if (answeredCount === 0) return;
 
@@ -523,7 +611,7 @@ export default function PracticeSession() {
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [subtopic, questions, isCompleted, answersMap, openInputs, showHintMap, bookmarkedSet, currentIndex, user?.uid]);
+  }, [subtopic, questions, isCompleted, finishSaveError, answersMap, openInputs, showHintMap, bookmarkedSet, currentIndex, user?.uid]);
 
   const currentQuestion = questions[currentIndex];
   const currentAnswer = answersMap[currentIndex];
@@ -570,7 +658,15 @@ export default function PracticeSession() {
     }
     if (err?.code === 'NO_JOKERS') {
       if (isVideoLimitReached) {
-        navigate('/', { replace: true, state: { showDailyLimitModal: true } });
+        if (hasSessionProgressToKeep) {
+          toast.info(
+            submittedCount > 0
+              ? 'Denní žolíky jsou vyčerpané. Ukonči procvičování tlačítkem nahoře, aby se ti výsledky uložily.'
+              : 'Denní žolíky jsou vyčerpané. Ohodnoť prosím odkryté vzorové řešení a ulož si výsledek.'
+          );
+        } else {
+          navigate('/', { replace: true, state: { showDailyLimitModal: true } });
+        }
       } else {
         toast.error('Došly ti žolíky! Sleduj 15s video a získej +5 žolíků pro pokračování.');
         setIsVideoModalOpen(true);
@@ -591,6 +687,14 @@ export default function PracticeSession() {
 
     if (!hasUnlimitedAccess && user && jokers <= 0) {
       if (isVideoLimitReached) {
+        if (hasSessionProgressToKeep) {
+          toast.info(
+            submittedCount > 0
+              ? 'Denní žolíky jsou vyčerpané. Ukonči procvičování a ulož své dosavadní výsledky.'
+              : 'Denní žolíky jsou vyčerpané. Ohodnoť prosím odkryté vzorové řešení a ulož si výsledek.'
+          );
+          return;
+        }
         navigate('/', { replace: true, state: { showDailyLimitModal: true } });
         return;
       }
@@ -668,6 +772,14 @@ export default function PracticeSession() {
 
     if (!hasUnlimitedAccess && user && jokers <= 0) {
       if (isVideoLimitReached) {
+        if (hasSessionProgressToKeep) {
+          toast.info(
+            submittedCount > 0
+              ? 'Denní žolíky jsou vyčerpané. Ukonči procvičování a ulož své dosavadní výsledky.'
+              : 'Denní žolíky jsou vyčerpané. Ohodnoť prosím odkryté vzorové řešení a ulož si výsledek.'
+          );
+          return;
+        }
         navigate('/', { replace: true, state: { showDailyLimitModal: true } });
         return;
       }
@@ -741,6 +853,14 @@ export default function PracticeSession() {
 
     if (!hasUnlimitedAccess && user && jokers <= 0) {
       if (isVideoLimitReached) {
+        if (hasSessionProgressToKeep) {
+          toast.info(
+            submittedCount > 0
+              ? 'Denní žolíky jsou vyčerpané. Ukonči procvičování a ulož své dosavadní výsledky.'
+              : 'Denní žolíky jsou vyčerpané. Ohodnoť prosím odkryté vzorové řešení a ulož si výsledek.'
+          );
+          return;
+        }
         navigate('/', { replace: true, state: { showDailyLimitModal: true } });
         return;
       }
@@ -909,6 +1029,7 @@ export default function PracticeSession() {
 
   // Next question or finish
   const handleNext = () => {
+    if (isSubmittingAnswer || isSavingFinish) return;
     if (currentIndex + 1 < questions.length) {
       const nextIdx = currentIndex + 1;
       setCurrentIndex(nextIdx);
@@ -920,18 +1041,7 @@ export default function PracticeSession() {
 
   // Final finish and server-authoritative score submission
   const handleFinishPractice = async () => {
-    setIsCompleted(true);
-
-    // Pro bezplatné uživatele zobrazíme po dokončení sady 5s povinné promo okno na Premium
-    if (!hasUnlimitedAccess) {
-      setIsMandatoryPromoOpen(true);
-    }
-
-    if (subtopic?.id) {
-      deleteActivePracticeSession(subtopic.id, user?.uid || 'guest').catch(err => {
-        console.warn('Failed to delete active practice session upon completion:', err);
-      });
-    }
+    if (isSavingFinish || isSubmittingAnswer) return;
 
     const submittedEntries = questions
       .map((q, idx) => ({ q, ans: answersMap[idx] }))
@@ -943,23 +1053,34 @@ export default function PracticeSession() {
     }, 0);
     const total = questions.length;
     const percentage = total > 0 ? Math.round((earnedScore / total) * 100) : 0;
-    const durationSeconds = Math.round((Date.now() - sessionStartTimeRef.current) / 1000);
+    if (finishDurationSecondsRef.current === null) {
+      finishDurationSecondsRef.current = Math.max(0, Math.round((Date.now() - sessionStartTimeRef.current) / 1000));
+    }
+    const durationSeconds = finishDurationSecondsRef.current;
 
-    trackPracticeComplete({
-      subtopicId: subtopic?.id || subtopicId || '',
-      subtopicTitle: subtopic?.title || '',
-      subject: subtopic?.subjectId || '',
-      totalQuestions: total,
-      correctCount: earnedScore,
-      scorePercentage: percentage,
-      durationSeconds,
-    });
-
-    if (!user && subtopic && submittedEntries.length > 0) {
-      recordGuestCompletedSubtopic(subtopic.id);
+    if (!hasTrackedCompleteRef.current) {
+      hasTrackedCompleteRef.current = true;
+      trackPracticeComplete({
+        subtopicId: subtopic?.id || subtopicId || '',
+        subtopicTitle: subtopic?.title || '',
+        subject: subtopic?.subjectId || '',
+        totalQuestions: total,
+        correctCount: earnedScore,
+        scorePercentage: percentage,
+        durationSeconds,
+      });
     }
 
+    // Authenticated user with at least 1 submitted answer: save authoritatively BEFORE deleting backup
     if (user && subtopic && submittedEntries.length > 0) {
+      if (finishSaved) {
+        setIsCompleted(true);
+        return;
+      }
+
+      setIsSavingFinish(true);
+      setFinishSaveError(null);
+
       try {
         await finishPracticeSessionApi({
           subtopicId: subtopic.id,
@@ -976,14 +1097,64 @@ export default function PracticeSession() {
           })),
           durationSeconds,
         });
-        await refreshProfile?.();
-      } catch (err) {
+
+        setFinishSaved(true);
+        setFinishSaveError(null);
+        setIsCompleted(true);
+
+        // Pro bezplatné uživatele zobrazíme po dokončení sady 5s povinné promo okno na Premium
+        if (!hasUnlimitedAccess && !hasShownPromoForFinishRef.current) {
+          hasShownPromoForFinishRef.current = true;
+          setIsMandatoryPromoOpen(true);
+        }
+
+        // Cleanup local & Firestore backup ONLY AFTER server save succeeded
+        deleteActivePracticeSession(subtopic.id, user.uid).catch(err => {
+          console.warn('Failed to delete active practice session after successful completion:', err);
+        });
+
+        await refreshProfile?.().catch(err => {
+          console.warn('Failed to refresh profile after practice finish:', err);
+        });
+      } catch (err: any) {
+        const message =
+          (typeof err?.message === 'string' && err.message.trim()) ||
+          'Nepodařilo se uložit výsledek do statistik. Zkontroluj připojení a zkus to znovu.';
         console.error('Failed to finish practice attempt:', err);
+        setFinishSaveError(message);
+        setFinishSaved(false);
+        setIsCompleted(true);
+        toast.error(message);
+        // Intentionally preserve activePracticeSessions backup on failure so student can retry or resume
+      } finally {
+        setIsSavingFinish(false);
       }
+      return;
+    }
+
+    // Guest/unauthenticated users or 0 submitted answers: clean local completion without claiming server save
+    setIsCompleted(true);
+    setFinishSaveError(null);
+    setFinishSaved(false);
+
+    if (!hasUnlimitedAccess && !hasShownPromoForFinishRef.current) {
+      hasShownPromoForFinishRef.current = true;
+      setIsMandatoryPromoOpen(true);
+    }
+
+    if (subtopic?.id) {
+      deleteActivePracticeSession(subtopic.id, user?.uid || 'guest').catch(err => {
+        console.warn('Failed to delete active practice session upon completion:', err);
+      });
+    }
+
+    if (!user && subtopic && submittedEntries.length > 0) {
+      recordGuestCompletedSubtopic(subtopic.id);
     }
   };
 
   const handleRestart = async () => {
+    if (isSavingFinish) return;
     if (isOutOfJokersAndVideos) {
       navigate('/', { replace: true, state: { showDailyLimitModal: true } });
       return;
@@ -999,7 +1170,14 @@ export default function PracticeSession() {
     setShowHintMap({});
     setBookmarkedSet(new Set());
     setIsCompleted(false);
+    setIsSavingFinish(false);
+    setFinishSaveError(null);
+    setFinishSaved(false);
+    finishDurationSecondsRef.current = null;
+    hasTrackedCompleteRef.current = false;
+    hasShownPromoForFinishRef.current = false;
     setIsMandatoryPromoOpen(false);
+    setDeepLinkBannerInfo(null);
     sessionStartTimeRef.current = Date.now();
     setPendingResumeSession(null);
     toast.info('Procvičování bylo spuštěno od začátku.');
@@ -1018,6 +1196,21 @@ export default function PracticeSession() {
     });
   };
 
+  // Inquiry formula insertion handler
+  const handleInsertInquiryFormula = (snippet: string) => {
+    const textarea = inquiryTextareaRef.current;
+    const { nextValue, nextCursorPos } = insertFormulaSnippet(textarea, inquiryComment, snippet);
+    const clampedValue = nextValue.slice(0, MAX_INQUIRY_COMMENT_LENGTH);
+    const clampedCursorPos = Math.min(nextCursorPos, clampedValue.length);
+    setInquiryComment(clampedValue);
+    requestAnimationFrame(() => {
+      if (textarea) {
+        textarea.focus();
+        textarea.setSelectionRange(clampedCursorPos, clampedCursorPos);
+      }
+    });
+  };
+
   // Inquiry submission handler (Decision Q3 = Option A)
   const handleSubmitInquiry = async () => {
     if (!user) {
@@ -1030,26 +1223,32 @@ export default function PracticeSession() {
       return;
     }
 
+    const resolvedQuestionId = currentQuestion?.id || 'general';
+
     setIsSubmittingInquiry(true);
     try {
       await submitInquiry({
         studentId: user.uid,
         studentName: profile?.name || user.displayName || (isTeacher ? 'Učitel' : 'Student'),
-        questionId: currentQuestion?.id || 'question',
+        questionId: resolvedQuestionId,
         questionText: currentQuestion?.question || '',
         topic: subtopic?.title || 'Procvičování',
+        subtopicId: currentQuestion?.subtopicId || subtopicId || subtopic?.id,
+        topicId: currentQuestion?.topicId || subtopic?.topicId,
+        subjectId: currentQuestion?.subjectId || subtopic?.subjectId,
         comment,
         senderRole: isTeacher ? 'teacher' : 'student',
       });
       trackQuestionInquirySubmit({
         subtopicTitle: subtopic?.title || 'Procvičování',
-        questionId: currentQuestion?.id || 'question',
+        questionId: resolvedQuestionId,
         source: 'practice',
       });
 
       toast.success('Tvůj dotaz byl úspěšně odeslán lektorovi!');
       setAskedInquirySet(prev => new Set(prev).add(currentIndex));
       setInquiryComment('');
+      setShowInquiryFormulaToolbar(false);
       setIsInquiryModalOpen(false);
     } catch (err: any) {
       console.error('Failed to submit inquiry:', err);
@@ -1082,7 +1281,7 @@ export default function PracticeSession() {
         <p className="text-gray-600 font-medium text-sm sm:text-base max-w-lg mx-auto">
           {isGuestLimitReached
             ? 'Jako host si můžeš vyzkoušet až 5 úloh z ukázkového tématu. Zaregistruj se zdarma a získej 10 žolíků každý den!'
-            : 'Neregistrovaní hosté si mohou vyzkoušet pouze první ukázkové podtéma. Zaregistruj se zdarma a odemkni všechna procvičování.'}
+            : 'Neregistrovaní hosté si mohou vyzkoušet pouze první ukázkové podtéma v každém předmětu. Zaregistruj se zdarma a odemkni všechna procvičování.'}
         </p>
         <div className="flex flex-wrap justify-center gap-3 pt-2">
           <Button
@@ -1180,12 +1379,59 @@ export default function PracticeSession() {
             </div>
           </div>
 
+          {/* Save status / retry box */}
+          {isSavingFinish ? (
+            <div className="max-w-xl mx-auto p-3.5 sm:p-4 rounded-2xl bg-blue-50/90 border border-blue-200 text-[#0F2942] flex items-center justify-center gap-2.5 text-sm font-bold">
+              <Loader2 size={18} className="animate-spin shrink-0 text-[#2B44B8]" />
+              <span>Ukládám výsledky do statistik... Nezavírej prosím okno.</span>
+            </div>
+          ) : finishSaveError && !finishSaved ? (
+            <div
+              role="alert"
+              className="max-w-xl mx-auto p-4 sm:p-5 rounded-2xl bg-rose-50 border-2 border-rose-300/90 text-rose-950 text-left space-y-3 shadow-xs"
+            >
+              <div className="flex items-start gap-3">
+                <AlertTriangle size={20} className="shrink-0 mt-0.5 text-rose-600" />
+                <div className="space-y-1 min-w-0 flex-1">
+                  <h3 className="font-black text-sm sm:text-base text-rose-950">
+                    Nepodařilo se uložit výsledek do statistik
+                  </h3>
+                  <p className="text-xs sm:text-sm font-medium text-rose-800 break-words">
+                    {finishSaveError}
+                  </p>
+                  <p className="text-xs font-semibold text-rose-700/90">
+                    Tvoje odpovědi zůstaly zálohované — zkus uložení opakovat.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  type="button"
+                  onClick={handleFinishPractice}
+                  disabled={isSavingFinish}
+                  className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs sm:text-sm h-10 px-4 sm:px-5 flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
+                >
+                  <RotateCcw size={15} />
+                  <span>Zkusit uložit znovu</span>
+                </Button>
+              </div>
+            </div>
+          ) : finishSaved && user && submittedList.length > 0 ? (
+            <div className="flex justify-center">
+              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-800 text-xs font-bold">
+                <CheckCircle2 size={15} className="shrink-0 text-emerald-600" />
+                <span>Výsledek byl úspěšně uložen do statistik</span>
+              </div>
+            </div>
+          ) : null}
+
           {/* Action Buttons */}
           <div className="flex flex-wrap justify-center gap-2.5 sm:gap-3 pt-2">
             <Button
               onClick={handleRestart}
+              disabled={isSavingFinish}
               variant="outline"
-              className="rounded-xl font-bold h-11 sm:h-12 px-5 sm:px-6 flex items-center gap-2 cursor-pointer"
+              className="rounded-xl font-bold h-11 sm:h-12 px-5 sm:px-6 flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <RotateCcw size={16} /> Zkusit znovu
             </Button>
@@ -1320,7 +1566,7 @@ export default function PracticeSession() {
   // -------------------------------------------------------------
   // ACTIVE QUESTION SCREEN WITH HORIZONTAL QUESTION SLIDER
   // -------------------------------------------------------------
-  const answeredCount = Object.values(answersMap).filter(a => a.isSubmitted).length;
+  const answeredCount = submittedCount;
   const progressPercent = questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : 0;
 
   return (
@@ -1377,13 +1623,81 @@ export default function PracticeSession() {
           <Button
             size="sm"
             onClick={handleFinishPractice}
-            className="rounded-xl bg-[#B9D8FC] hover:bg-[#A3CCFA] text-[#0F2942] font-black text-xs h-9 px-3 sm:px-4 cursor-pointer shadow-xs border border-blue-200/80 transition-transform md:hover:scale-102 shrink-0"
+            disabled={isSubmittingAnswer || isSavingFinish}
+            className="rounded-xl bg-[#B9D8FC] hover:bg-[#A3CCFA] text-[#0F2942] font-black text-xs h-9 px-3 sm:px-4 cursor-pointer shadow-xs border border-blue-200/80 transition-transform md:hover:scale-102 shrink-0 disabled:opacity-50"
           >
-            <span className="sm:hidden">Vyhodnotit</span>
-            <span className="hidden sm:inline">Ukončit a vyhodnotit</span>
+            {isSavingFinish ? (
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 size={14} className="animate-spin shrink-0" />
+                <span>Ukládám...</span>
+              </span>
+            ) : (
+              <>
+                <span className="sm:hidden">Vyhodnotit</span>
+                <span className="hidden sm:inline">Ukončit a vyhodnotit</span>
+              </>
+            )}
           </Button>
         </div>
       </div>
+
+      {/* Saving-in-progress notice so students don't close the tab mid-save */}
+      {isSavingFinish && (
+        <div
+          role="status"
+          className="flex items-center justify-center gap-2.5 px-4 py-3 rounded-2xl bg-blue-50 border border-blue-200 text-[#0F2942] text-xs sm:text-sm font-bold shadow-xs"
+        >
+          <Loader2 size={16} className="animate-spin shrink-0 text-[#2B44B8]" />
+          <span>Ukládám výsledky do statistik... Nezavírej prosím okno.</span>
+        </div>
+      )}
+
+      {/* Daily jokers exhausted banner when student already answered >= 1 question or revealed a self-check solution */}
+      {isOutOfJokersAndVideos && !isCompleted && hasSessionProgressToKeep && (
+        <div
+          role="status"
+          className="bg-amber-50 border-2 border-amber-300/90 text-amber-950 rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4"
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-200/80 flex items-center justify-center shrink-0">
+              <AlertTriangle size={20} className="text-amber-700" />
+            </div>
+            <div className="space-y-0.5 min-w-0">
+              <p className="font-black text-sm sm:text-base text-amber-950">
+                Denní žolíky jsou pro dnešek vyčerpané
+              </p>
+              <p className="text-xs sm:text-sm font-medium text-amber-900/90 leading-snug">
+                {submittedCount > 0
+                  ? 'Nové otázky už dnes nelze zkontrolovat, ale tvůj dosavadní postup můžeš hned uložit do statistik.'
+                  : 'Vyber prosím sebehodnocení u odkrytého vzorového řešení níže, aby se ti úloha mohla uložit do statistik.'}
+              </p>
+            </div>
+          </div>
+          {submittedCount > 0 && (
+            <Button
+              type="button"
+              onClick={handleFinishPractice}
+              disabled={isSubmittingAnswer || isSavingFinish}
+              className="rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs sm:text-sm h-11 px-4 sm:px-5 shrink-0 flex items-center justify-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
+            >
+              {isSavingFinish ? (
+                <>
+                  <Loader2 size={16} className="animate-spin shrink-0" />
+                  <span>Ukládám výsledky...</span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    Ukončit a uložit výsledky ({submittedCount}{' '}
+                    {submittedCount === 1 ? 'úloha' : submittedCount >= 2 && submittedCount <= 4 ? 'úlohy' : 'úloh'})
+                  </span>
+                  <ArrowRight size={15} className="shrink-0" />
+                </>
+              )}
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* TOP HORIZONTAL QUESTION SLIDER / PICKER */}
       <div className="bg-white p-3 sm:p-4 rounded-2xl sm:rounded-3xl border border-gray-200/80 shadow-sm space-y-2.5 sm:space-y-3">
@@ -1480,6 +1794,46 @@ export default function PracticeSession() {
         <div className="absolute inset-0 overflow-hidden rounded-[inherit] pointer-events-none">
           <div className="absolute top-0 right-0 w-80 h-80 bg-amber-100/25 rounded-full blur-3xl -mr-28 -mt-28" />
         </div>
+
+        {/* Subtle deep-link banner when opened directly from an inquiry */}
+        {deepLinkBannerInfo && (
+          <div
+            className={cn(
+              'relative z-10 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl border text-xs font-bold',
+              deepLinkBannerInfo.found
+                ? 'bg-blue-50/80 border-blue-200/80 text-[#0F2942]'
+                : 'bg-amber-50/80 border-amber-200/80 text-amber-900'
+            )}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <BubbleYellowIcon size={16} className="shrink-0" />
+              <span>
+                {deepLinkBannerInfo.found
+                  ? 'Zobrazena konkrétní úloha z dotazu'
+                  : 'Původní úloha z dotazu nebyla nalezena, zobrazujeme cvičení k tomuto podtématu.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigate(-1)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-gray-200/80 text-gray-700 hover:text-gray-950 font-bold transition-colors cursor-pointer"
+              >
+                <ArrowLeft size={13} />
+                <span>Zpět</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeepLinkBannerInfo(null)}
+                aria-label="Zavřít upozornění"
+                title="Zavřít upozornění"
+                className="p-1 rounded-lg text-gray-500 hover:text-gray-800 hover:bg-white/70 transition-colors cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Card Header with Question Type, Hint & Inquiry buttons */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 border-b border-gray-100 pb-4 sm:pb-5 relative z-10">
@@ -1946,10 +2300,20 @@ export default function PracticeSession() {
             ) : (
               <Button
                 onClick={handleFinishPractice}
-                className="rounded-2xl bg-[#B9D8FC] hover:bg-[#A3CCFA] text-[#0F2942] border border-blue-200/80 font-black text-sm px-5 sm:px-7 h-12 shadow-xs flex items-center gap-2 transition-transform md:hover:scale-105 cursor-pointer"
+                disabled={isSubmittingAnswer || isSavingFinish}
+                className="rounded-2xl bg-[#B9D8FC] hover:bg-[#A3CCFA] text-[#0F2942] border border-blue-200/80 font-black text-sm px-5 sm:px-7 h-12 shadow-xs flex items-center gap-2 transition-transform md:hover:scale-105 cursor-pointer disabled:opacity-50"
               >
-                <span>Zobrazit vyhodnocení</span>
-                <ArrowRight size={16} />
+                {isSavingFinish ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin shrink-0" />
+                    <span>Ukládám výsledky...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Zobrazit vyhodnocení</span>
+                    <ArrowRight size={16} />
+                  </>
+                )}
               </Button>
             )}
           </div>
@@ -1958,8 +2322,16 @@ export default function PracticeSession() {
 
 
       {/* DIALOG FOR ASKING THE TUTOR (Decision Q3 = Option A) */}
-      <Dialog open={isInquiryModalOpen} onOpenChange={setIsInquiryModalOpen}>
-        <DialogContent className="rounded-[2.5rem] p-6 sm:p-8 max-w-lg bg-white border border-gray-100 shadow-2xl">
+      <Dialog
+        open={isInquiryModalOpen}
+        onOpenChange={(open) => {
+          setIsInquiryModalOpen(open);
+          if (!open) {
+            setShowInquiryFormulaToolbar(false);
+          }
+        }}
+      >
+        <DialogContent className="rounded-[2.5rem] p-6 sm:p-8 max-w-lg max-h-[90vh] overflow-y-auto bg-white border border-gray-100 shadow-2xl">
           <DialogHeader className="space-y-1">
             <DialogTitle className="text-xl font-display font-black text-[#1E1B18] flex items-center gap-2.5">
               <BubbleYellowIcon size={24} />
@@ -1992,15 +2364,67 @@ export default function PracticeSession() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-bold text-gray-700 block">
-                Napiš svůj dotaz pro lektora:
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-gray-700 block">
+                  Napiš svůj dotaz pro lektora:
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowInquiryFormulaToolbar(prev => !prev)}
+                  className={cn(
+                    'text-[11px] font-bold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer flex items-center gap-1',
+                    showInquiryFormulaToolbar
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                  )}
+                >
+                  <span className="font-mono font-black text-amber-800">√x</span>
+                  <span>{showInquiryFormulaToolbar ? 'Skrýt vzorce' : 'Vložit vzorec'}</span>
+                </button>
+              </div>
+
+              {showInquiryFormulaToolbar && (
+                <QuickFormulaToolbar
+                  size="xs"
+                  onInsert={handleInsertInquiryFormula}
+                />
+              )}
+
               <Textarea
+                ref={inquiryTextareaRef}
+                maxLength={MAX_INQUIRY_COMMENT_LENGTH}
                 placeholder="Popiš, co ti není jasné, s čím potřebuješ pomoct nebo jak jsi nad úlohou přemýšlel..."
                 value={inquiryComment}
                 onChange={(e) => setInquiryComment(e.target.value)}
                 className="min-h-[120px] rounded-2xl p-4 text-sm bg-gray-50 border-gray-200 focus:border-[#1E1B18]"
               />
+              <div className="text-[11px] font-medium text-gray-400 text-right">
+                {inquiryComment.length} / {MAX_INQUIRY_COMMENT_LENGTH}
+              </div>
+
+              {(() => {
+                const hasMathMarkup = inquiryComment.includes('$') || inquiryComment.includes('\\');
+                if (!hasMathMarkup || !inquiryComment.trim()) return null;
+                const validation = validateLatexSyntax(inquiryComment);
+                return (
+                  <div className="space-y-2">
+                    {!validation.isValid && validation.error && (
+                      <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium">
+                        <AlertTriangle size={14} className="shrink-0 mt-0.5 text-rose-600" />
+                        <span>{validation.error}</span>
+                      </div>
+                    )}
+                    <div className="p-3 rounded-xl bg-[#FAF7F0] border border-gray-200/80 space-y-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block">
+                        Náhled dotazu:
+                      </span>
+                      <div className="text-xs sm:text-sm text-gray-800 leading-relaxed break-words overflow-x-auto">
+                        <MathRenderer content={preserveMathLineBreaks(inquiryComment)} />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -2093,14 +2517,26 @@ export default function PracticeSession() {
           if (user) {
             const res = await claimVideoReward();
             if (!res.success && (res as any).limitReached) {
-              navigate('/', { replace: true, state: { showDailyLimitModal: true } });
+              if (hasSessionProgressToKeep) {
+                toast.info(
+                  submittedCount > 0
+                    ? 'Denní limit videí je vyčerpaný. Ukonči procvičování a ulož své výsledky.'
+                    : 'Denní limit videí je vyčerpaný. Ohodnoť prosím odkryté vzorové řešení a ulož si výsledek.'
+                );
+              } else {
+                navigate('/', { replace: true, state: { showDailyLimitModal: true } });
+              }
             } else if (res.success) {
               await refreshProfile?.();
             }
           } else {
             const res = recordGuestVideo();
             if (res.reachedLimit) {
-              navigate('/', { replace: true, state: { showDailyLimitModal: true } });
+              if (hasSessionProgressToKeep) {
+                toast.info('Denní limit videí je vyčerpaný. Můžeš si zobrazit vyhodnocení.');
+              } else {
+                navigate('/', { replace: true, state: { showDailyLimitModal: true } });
+              }
             } else {
               toast.success(`Host zhlédl video ${res.videosWatched}/${GUEST_MAX_VIDEOS}!`);
             }

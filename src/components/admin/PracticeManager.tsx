@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { 
   Plus, Upload, Download, Trash2, Edit2, BookOpen, HelpCircle, CheckCircle2, 
   FileText, Sparkles, ChevronDown, ChevronRight, X, AlertCircle, Play, Lightbulb, FileSpreadsheet,
@@ -20,7 +21,7 @@ import {
 } from '../ui/dropdown-menu';
 import { toast } from 'sonner';
 import { 
-  getTopics, getSubtopics, getQuestionsForSubtopic, getAllQuestionsGroupedBySubtopic,
+  getTopics, getSubtopics, getQuestionsForSubtopic, getAllQuestionsGroupedBySubtopic, getQuestionById,
   getAllMaterials, clearDuplicatePairedMaterial, normalizeSubjectName,
   saveTopic, deleteTopic, saveSubtopic, deleteSubtopic, 
   setTopicVisibility, setSubtopicVisibility,
@@ -50,9 +51,32 @@ interface PracticeManagerProps {
   userId: string;
 }
 
+const resolveDeepLinkSubject = (raw?: string | null): 'Matematika' | 'Čeština' | null => {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  if (trimmed === 'Matematika' || trimmed === 'Čeština') return trimmed;
+  const clean = trimmed.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (clean.includes('mat') || clean.includes('cesk') || clean.includes('cest') || clean.includes('cj')) {
+    return normalizeSubjectName(trimmed);
+  }
+  return null;
+};
+
 export default function PracticeManager({ userId }: PracticeManagerProps) {
   const effectiveUserId = userId || auth.currentUser?.uid || '';
-  const [activeSubject, setActiveSubject] = useState<'Matematika' | 'Čeština'>('Matematika');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const deepLinkSubject = searchParams.get('subject')?.trim() || '';
+  const deepLinkTopicId = searchParams.get('topicId')?.trim() || '';
+  const deepLinkSubtopicId = searchParams.get('subtopicId')?.trim() || '';
+  const deepLinkQuestionId = searchParams.get('questionId')?.trim() || '';
+
+  const [activeSubject, setActiveSubject] = useState<'Matematika' | 'Čeština'>(
+    () => resolveDeepLinkSubject(searchParams.get('subject')) || 'Matematika'
+  );
+  const [loadedSubject, setLoadedSubject] = useState<'Matematika' | 'Čeština' | null>(null);
+  const loadRequestIdRef = useRef(0);
+  const handledDeepLinkRef = useRef<string | null>(null);
+  const switchedSubjectForDeepLinkRef = useRef<string | null>(null);
   const [topics, setTopics] = useState<PracticeTopic[]>([]);
   const [subtopics, setSubtopics] = useState<PracticeSubtopic[]>([]);
   const [questionsMap, setQuestionsMap] = useState<Record<string, PracticeQuestion[]>>({});
@@ -150,16 +174,20 @@ export default function PracticeManager({ userId }: PracticeManagerProps) {
   const [studyStats, setStudyStats] = useState<StudyImportStats | null>(null);
 
   const loadData = async () => {
+    const requestId = ++loadRequestIdRef.current;
+    const subjectToLoad = activeSubject;
     setLoading(true);
     try {
       // Paralelní načtení témat, podtémat, všech otázek a seznamu materiálů pro párování
       const [tData, sData, allGroupedQuestions, libMats, allSubs] = await Promise.all([
-        getTopics(activeSubject),
-        getSubtopics(undefined, activeSubject),
+        getTopics(subjectToLoad),
+        getSubtopics(undefined, subjectToLoad),
         getAllQuestionsGroupedBySubtopic(),
         getAllMaterials({ includeHidden: false }).catch(() => [] as ExistingMaterialItem[]),
         getSubtopics().catch(() => [] as PracticeSubtopic[])
       ]);
+
+      if (requestId !== loadRequestIdRef.current) return;
 
       setTopics(tData);
       setOriginalTopics(tData);
@@ -179,10 +207,14 @@ export default function PracticeManager({ userId }: PracticeManagerProps) {
         qMap[s.id] = allGroupedQuestions[s.id] || [];
       }
       setQuestionsMap(qMap);
+      setLoadedSubject(subjectToLoad);
     } catch (err: any) {
+      if (requestId !== loadRequestIdRef.current) return;
       toast.error('Chyba při načítání témat: ' + err.message);
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -190,6 +222,140 @@ export default function PracticeManager({ userId }: PracticeManagerProps) {
     setSelectedExportSubtopicIds(new Set());
     loadData();
   }, [activeSubject]);
+
+  // Deep-link support: /teacher?tab=practices&subject=...&topicId=...&subtopicId=...&questionId=...
+  useEffect(() => {
+    if (!deepLinkQuestionId) {
+      handledDeepLinkRef.current = null;
+      switchedSubjectForDeepLinkRef.current = null;
+      return;
+    }
+
+    if (handledDeepLinkRef.current === deepLinkQuestionId) {
+      return;
+    }
+
+    // 1. Switch subject first if URL explicitly specifies a valid subject
+    const explicitSubject = resolveDeepLinkSubject(deepLinkSubject);
+    if (
+      explicitSubject &&
+      explicitSubject !== activeSubject &&
+      switchedSubjectForDeepLinkRef.current !== deepLinkQuestionId
+    ) {
+      setActiveSubject(explicitSubject);
+      return;
+    }
+
+    // 2. Wait until the activeSubject's topics/subtopics/questions have finished loading
+    if (loading || loadedSubject !== activeSubject) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const openDeepLinkedQuestion = async () => {
+      let foundQuestion: PracticeQuestion | null = null;
+      if (deepLinkSubtopicId && questionsMap[deepLinkSubtopicId]) {
+        foundQuestion = questionsMap[deepLinkSubtopicId].find(q => q.id === deepLinkQuestionId) || null;
+      }
+      if (!foundQuestion) {
+        for (const list of Object.values(questionsMap)) {
+          const hit = list.find(q => q.id === deepLinkQuestionId);
+          if (hit) {
+            foundQuestion = hit;
+            break;
+          }
+        }
+      }
+
+      // Fallback: fetch by ID to discover subject/topic/subtopic (or when only questionId was provided)
+      if (!foundQuestion) {
+        try {
+          foundQuestion = await getQuestionById(deepLinkQuestionId);
+        } catch (err) {
+          console.error('Failed to resolve deep-linked question:', err);
+          foundQuestion = null;
+        }
+      }
+
+      if (cancelled) return;
+
+      if (!foundQuestion) {
+        handledDeepLinkRef.current = deepLinkQuestionId;
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('questionId');
+        setSearchParams(nextParams, { replace: true });
+        toast.error('Požadovaná otázka nebyla nalezena.');
+        return;
+      }
+
+      // If the question belongs to the other subject, switch subject and let loadData finish
+      const resolvedSubtopicId = foundQuestion.subtopicId || deepLinkSubtopicId || '';
+      const subFromAll = allSubtopicsForPairing.find(s => s.id === resolvedSubtopicId) || null;
+      const inferredSubject =
+        resolveDeepLinkSubject(foundQuestion.subjectId) ||
+        resolveDeepLinkSubject(subFromAll?.subjectId);
+
+      if (
+        inferredSubject &&
+        inferredSubject !== activeSubject &&
+        switchedSubjectForDeepLinkRef.current !== deepLinkQuestionId
+      ) {
+        switchedSubjectForDeepLinkRef.current = deepLinkQuestionId;
+        setActiveSubject(inferredSubject);
+        return;
+      }
+
+      // Expand matching topic & subtopic in the accordion
+      const matchedSub =
+        subtopics.find(s => s.id === resolvedSubtopicId) ||
+        subFromAll;
+      const candidateTopicId = matchedSub?.topicId || foundQuestion.topicId || deepLinkTopicId || '';
+      const matchedTopic = topics.find(
+        t =>
+          t.id === candidateTopicId ||
+          t.title === candidateTopicId ||
+          (matchedSub && (matchedSub.topicId === t.id || matchedSub.topicId === t.title))
+      );
+      const topicIdToExpand = matchedTopic?.id || candidateTopicId;
+
+      if (topicIdToExpand) {
+        setExpandedTopics(prev => ({ ...prev, [topicIdToExpand]: true }));
+      }
+      if (resolvedSubtopicId) {
+        setExpandedSubtopics(prev => ({ ...prev, [resolvedSubtopicId]: true }));
+      }
+
+      handledDeepLinkRef.current = deepLinkQuestionId;
+      setQuestionParentSubtopic(matchedSub || null);
+      setEditingQuestion(foundQuestion);
+      setIsQuestionModalOpen(true);
+
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('questionId');
+      setSearchParams(nextParams, { replace: true });
+    };
+
+    openDeepLinkedQuestion();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    deepLinkQuestionId,
+    deepLinkSubject,
+    deepLinkTopicId,
+    deepLinkSubtopicId,
+    activeSubject,
+    loading,
+    loadedSubject,
+    topics,
+    subtopics,
+    questionsMap,
+    allSubtopicsForPairing,
+    searchParams,
+    setSearchParams,
+  ]);
 
   // Toggle topic accordion
   const toggleTopic = (topicId: string) => {

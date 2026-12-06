@@ -37,6 +37,28 @@ export default function Footer() {
                 Zapsáno v OR: Městský soud v Praze, oddíl C, vložka 441629
               </div>
             </div>
+
+            <div className="pt-2">
+              <a
+                href="https://www.pro-edu.eu/"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Navštívit web ProEdu (pro-edu.eu)"
+                className="group inline-flex items-center gap-2 hover:opacity-90 transition-opacity"
+              >
+                <span className="h-7 w-[76px] overflow-hidden flex items-center justify-center shrink-0">
+                  <img
+                    src={`${import.meta.env.BASE_URL}photo/logoProEdu.webp`}
+                    alt="ProEdu"
+                    className="w-full h-auto object-contain scale-105"
+                  />
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-gray-700 group-hover:text-black group-hover:underline">
+                  <span>www.pro-edu.eu</span>
+                  <ExternalLink size={11} className="text-gray-400 group-hover:text-black" />
+                </span>
+              </a>
+            </div>
           </div>
 
           {/* Column 2: Rychlé odkazy a právní dokumenty */}
@@ -53,6 +75,11 @@ export default function Footer() {
               <li>
                 <Link to="/doprava-a-platba" className="py-1.5 inline-flex items-center gap-1 hover:text-black hover:underline transition-colors">
                   <span>Doprava a platba</span>
+                </Link>
+              </li>
+              <li>
+                <Link to="/pravidla-opakovanych-plateb" className="py-1.5 inline-flex items-center gap-1 hover:text-black hover:underline transition-colors">
+                  <span>Pravidla opakovaných plateb</span>
                 </Link>
               </li>
               <li>

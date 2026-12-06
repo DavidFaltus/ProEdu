@@ -211,8 +211,16 @@ export function resolveSubject(raw?: string, fallbackTitle?: string): 'Matematik
   if (!raw) {
     return fallbackTitle?.toLowerCase().includes('mat') ? 'Matematika' : 'Čeština';
   }
-  const lower = raw.toLowerCase();
-  if (lower.includes('češ') || lower.includes('ces') || lower.includes('cestina')) {
+  const lower = raw.trim().toLowerCase();
+  const ascii = lower.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (
+    ascii === 'cj' ||
+    ascii === 'cjl' ||
+    ascii.includes('cest') ||
+    ascii.includes('cesk') ||
+    ascii.includes('czech') ||
+    ascii.includes('jazyk')
+  ) {
     return 'Čeština';
   }
   return 'Matematika';
@@ -330,11 +338,31 @@ export async function fetchStudentRawStatisticsData(userId?: string): Promise<{
         const resolvedTopicTitle = matchedTopic?.title || resolvedTopicId || 'Ostatní témata';
         const resolvedSubject = resolveSubject(subjectRaw || matchedSubtopic?.subjectId, resolvedSubtopicTitle);
 
-        const createdAt = data.createdAt?.toDate
-          ? data.createdAt.toDate()
-          : data.createdAt?.seconds
-            ? new Date(data.createdAt.seconds * 1000)
-            : new Date();
+        const parseDateField = (rawDate: any): Date | null => {
+          if (!rawDate) return null;
+          if (rawDate instanceof Date) return Number.isNaN(rawDate.getTime()) ? null : rawDate;
+          if (typeof rawDate?.toDate === 'function') {
+            try {
+              const d = rawDate.toDate();
+              return d instanceof Date && !Number.isNaN(d.getTime()) ? d : null;
+            } catch {
+              return null;
+            }
+          }
+          if (typeof rawDate?.seconds === 'number') return new Date(rawDate.seconds * 1000);
+          if (typeof rawDate?._seconds === 'number') return new Date(rawDate._seconds * 1000);
+          if (typeof rawDate === 'string' || typeof rawDate === 'number') {
+            const d = new Date(rawDate);
+            return Number.isNaN(d.getTime()) ? null : d;
+          }
+          return null;
+        };
+
+        const createdAt =
+          parseDateField(data.createdAt) ??
+          parseDateField(data.completedAt) ??
+          parseDateField(data.updatedAt) ??
+          new Date();
 
         // Parsování jednotlivých otázek a odpovědí (pokud jsou uloženy)
         const detailedAnswers: DetailedAnswerRecord[] = [];
@@ -384,7 +412,8 @@ export async function fetchStudentRawStatisticsData(userId?: string): Promise<{
         });
       });
     } catch (err) {
-      console.warn('Error loading student practice attempts for statistics:', err);
+      console.error('Error loading student practice attempts for statistics:', err);
+      throw err;
     }
   }
 
