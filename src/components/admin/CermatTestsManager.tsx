@@ -18,6 +18,7 @@ import {
 import { CermatContextEditor } from './cermat/CermatContextEditor';
 import { CermatQuestionEditor } from './cermat/CermatQuestionEditor';
 import { CermatFormulasEditor } from './cermat/CermatFormulasEditor';
+import { CermatStudentResultsPanel } from './cermat/CermatStudentResultsPanel';
 import {
   BookCyanIcon,
   BrainPinkIcon,
@@ -29,10 +30,11 @@ import {
   MaterialYellowIcon,
   StarYellowIcon,
   SurveyBlueIcon,
+  TeamBlueIcon,
   WrongPinkIcon,
 } from '../common/CustomIcon';
 
-type ManagerSection = 'tests' | 'formulas';
+type ManagerSection = 'tests' | 'results' | 'formulas';
 type EditorSubTab = 'basic' | 'contexts' | 'questions';
 
 function slugifyCzech(input: string): string {
@@ -108,6 +110,7 @@ function createBlankTest(subject: CermatSubject = 'cj'): CermatTest {
 
 export default function CermatTestsManager() {
   const [section, setSection] = useState<ManagerSection>('tests');
+  const [resultsInitialTestId, setResultsInitialTestId] = useState<string | null>(null);
   const [tests, setTests] = useState<CermatTest[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
@@ -524,6 +527,19 @@ export default function CermatTestsManager() {
 
           <button
             type="button"
+            onClick={() => setSection('results')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all cursor-pointer ${
+              section === 'results'
+                ? 'bg-[#2B44B8] text-white shadow-xs'
+                : 'bg-gray-50 text-gray-700 hover:bg-gray-100 border border-gray-200'
+            }`}
+          >
+            <TeamBlueIcon size={18} />
+            <span>Výsledky studentů</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSection('formulas')}
             className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all cursor-pointer ${
               section === 'formulas'
@@ -546,9 +562,14 @@ export default function CermatTestsManager() {
         </Link>
       </div>
 
-      {/* SECTION 2: FORMULAS EDITOR */}
+      {/* SECTION 2: FORMULAS / STUDENT RESULTS */}
       {section === 'formulas' ? (
         <CermatFormulasEditor />
+      ) : section === 'results' ? (
+        <CermatStudentResultsPanel
+          initialTestId={resultsInitialTestId}
+          onClearInitialTestId={() => setResultsInitialTestId(null)}
+        />
       ) : editingTest ? (
         /* SECTION 1B: FULL TEST EDITOR VIEW */
         <div className="space-y-5">
@@ -1084,6 +1105,33 @@ export default function CermatTestsManager() {
                   </div>
                 );
               })()}
+
+              {/* Hide Results After Submission Toggle */}
+              <div className="rounded-2xl border border-gray-200 bg-gray-50/70 p-4">
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingTest.hideResultsForStudents)}
+                    onChange={(e) =>
+                      mutateEditingTest((prev) => ({
+                        ...prev,
+                        hideResultsForStudents: e.target.checked,
+                      }))
+                    }
+                    className="mt-1 h-4 w-4 rounded border-gray-300 text-[#2B44B8] accent-[#2B44B8] cursor-pointer"
+                  />
+                  <div className="space-y-1">
+                    <div className="text-xs sm:text-sm font-black text-gray-800">
+                      Nezobrazovat výsledky po odevzdání studentům
+                    </div>
+                    <p className="text-[11px] sm:text-xs text-gray-500 leading-relaxed">
+                      Student po odevzdání uvidí jen potvrzení o odevzdání (bez skóre, správných odpovědí, nápověd, okamžité kontroly a postupu řešení).
+                      Všechny výsledky a odpovědi studentů uvidíte v sekci <strong>Výsledky studentů</strong>.
+                      Jakmile tuto volbu později vypnete a uložíte test, studentům se jejich vyhodnocení automaticky zobrazí.
+                    </p>
+                  </div>
+                </label>
+              </div>
             </div>
           )}
 
@@ -1329,6 +1377,12 @@ export default function CermatTestsManager() {
                             <span>{test.termLabel}</span>
                           </span>
 
+                          {test.hideResultsForStudents && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                              Výsledky skryty studentům
+                            </span>
+                          )}
+
                           <span className="text-[11px] font-mono text-gray-400">
                             {test.id}
                           </span>
@@ -1376,6 +1430,18 @@ export default function CermatTestsManager() {
                           className="px-3.5 py-2 rounded-xl bg-[#2B44B8] hover:bg-[#223799] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                         >
                           Upravit
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResultsInitialTestId(test.id);
+                            setSection('results');
+                          }}
+                          disabled={isBusy}
+                          className="px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          Výsledky
                         </button>
 
                         {isLinkOnly && test.shareToken && (

@@ -7,7 +7,8 @@ import {
   LogOut,
   Bell,
   LogIn,
-  Lock
+  Lock,
+  ChevronLeft
 } from 'lucide-react';
 import { 
   BrainPinkIcon, 
@@ -33,10 +34,11 @@ const COLORS = ['#FEF3C7', '#FEE2E2', '#E0F2FE', '#D1FAE5', '#F3E8FF', '#FCE7F3'
 
 interface StudentSidebarProps {
   onNavigate?: () => void;
+  onCollapse?: () => void;
   className?: string;
 }
 
-export default function StudentSidebar({ onNavigate, className }: StudentSidebarProps = {}) {
+export default function StudentSidebar({ onNavigate, onCollapse, className }: StudentSidebarProps = {}) {
   const { user, profile, loading, isPremium, isCourseUser, isTeacher, jokers, signOut, isProfileSettingsOpen, setIsProfileSettingsOpen, updateProfileData, openAuthModal } = useAuth();
   const safePhotoUrl = sanitizeSafeUrl(profile?.photoURL);
   const [isAvatarModalOpen, setIsAvatarModalOpen] = React.useState(false);
@@ -111,22 +113,33 @@ export default function StudentSidebar({ onNavigate, className }: StudentSidebar
     <aside className={cn("w-64 md:w-72 shrink-0 bg-white border-r border-gray-100 flex flex-col justify-between p-5 sm:p-6 h-full md:h-[100dvh] md:sticky md:top-0 shadow-sm z-30 overflow-y-auto overscroll-contain", className)}>
       <div className="flex-1 flex flex-col min-h-0">
         {/* Logo and Brand */}
-        <div className="flex items-center justify-between relative">
+        <div className="flex items-center justify-between relative gap-1.5">
           <Link 
             to="/" 
             onClick={() => {
               trackSectionClick('sidebar_logo', '/');
               if (onNavigate) onNavigate();
             }} 
-            className="w-full flex items-center justify-center group py-2"
+            className="flex-1 min-w-0 flex items-center justify-center group py-2"
           >
             <img 
               src={`${import.meta.env.BASE_URL}photo/proeducator-logo.svg`} 
               alt="ProEducator" 
-              className="w-full max-w-[235px] md:max-w-[255px] h-auto max-h-[68px] group-hover:scale-105 transition-transform object-contain"
+              className="w-full max-w-[215px] md:max-w-[225px] h-auto max-h-[64px] group-hover:scale-105 transition-transform object-contain"
               referrerPolicy="no-referrer"
             />
           </Link>
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              title="Skrýt boční menu"
+              aria-label="Skrýt boční menu"
+              className="hidden md:inline-flex items-center justify-center w-8 h-8 rounded-xl border border-gray-200/80 bg-[#FAF6EE] hover:bg-[#F5C400]/25 hover:border-[#C29B00]/50 text-gray-500 hover:text-[#1E1B18] transition-all shrink-0 cursor-pointer shadow-2xs"
+            >
+              <ChevronLeft size={18} />
+            </button>
+          )}
           {onNavigate && (
             <button
               onClick={onNavigate}

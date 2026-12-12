@@ -248,6 +248,8 @@ export interface CermatTest {
   isLinkOnly?: boolean;
   /** Náhodný tajný token pro sdílený odkaz (vidí pouze učitel v administraci). */
   shareToken?: string;
+  /** Skryje po odevzdání studentům výsledky, skóre i řešení (učitel vše vidí v administraci). */
+  hideResultsForStudents?: boolean;
   /** Klientský příznak z katalogového API: uživatel nemá Premium přístup k otevření testu. */
   locked?: boolean;
   /** Počet úloh v testu vrácený v zamčeném náhledu (kde je pole questions záměrně prázdné). */
@@ -350,6 +352,12 @@ export interface CermatQuestionEvaluation {
   requiresSelfAssessment?: boolean;
   autoPoints?: number;
   selfAssessedPoints?: number;
+  /** Původní automaticky přidělené body před ruční úpravou učitelem. */
+  autoEarnedPoints?: number;
+  /** Ručně upravené body učitelem v administraci. */
+  teacherAdjustedPoints?: number;
+  /** Volitelná poznámka učitele k této konkrétní úloze. */
+  teacherNote?: string;
 }
 
 export interface CermatTestEvaluation {
@@ -384,10 +392,26 @@ export interface CermatUserAttempt {
   maxScore: number;
   percentage: number;
   questionResults?: Record<string, CermatQuestionEvaluation>;
+  /** True, pokud byl pokus odevzdán u testu se skrytými výsledky pro studenty. */
+  resultsHidden?: boolean;
+  /** Celková zpětná vazba / poznámka učitele k odevzdanému testu. */
+  teacherFeedback?: string;
+  teacherReviewedAt?: string;
+  teacherReviewedBy?: string;
+  teacherReviewedByName?: string;
   startedAt: string;
   updatedAt: string;
   submittedAt?: string;
   createdAt: string;
+}
+
+export interface AdminCermatAttemptSummary extends CermatUserAttempt {
+  studentName: string;
+  studentEmail: string;
+  studentRole: string;
+  testTitle: string;
+  testTermLabel?: string;
+  testHideResultsForStudents?: boolean;
 }
 
 export interface CermatFormulaItem {

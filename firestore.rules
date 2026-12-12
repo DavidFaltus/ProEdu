@@ -990,6 +990,7 @@ service cloud.firestore {
           'id', 'slug', 'title', 'subject', 'year', 'termLabel',
           'officialQuestionCount', 'maxPoints', 'timeLimitMinutes',
           'description', 'isPublic', 'isHidden', 'isLinkOnly', 'shareToken',
+          'hideResultsForStudents',
           'parentContexts', 'questions', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isNonEmptyString(data.get('id', ''), 120) &&
@@ -1009,6 +1010,7 @@ service cloud.firestore {
         isOptionalBool(data, 'isHidden') &&
         isOptionalBool(data, 'isLinkOnly') &&
         isOptionalString(data, 'shareToken', 128) &&
+        isOptionalBool(data, 'hideResultsForStudents') &&
         ('parentContexts' in data && data.parentContexts is list && data.parentContexts.size() <= 50) &&
         ('questions' in data && data.questions is list && data.questions.size() <= 100) &&
         isOptionalString(data, 'createdBy', 128) &&
@@ -1451,18 +1453,27 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /cermatTestImages/{imageId} {
+      allow read, write: if false;
+    }
+
     match /cermatTestAttempts/{attemptId} {
       allow read: if isTeacher() ||
-        (isAuthenticated() && resource.data.uid == request.auth.uid);
+        (isAuthenticated() &&
+         resource.data.uid == request.auth.uid &&
+         resource.data.get('resultsHidden', false) != true);
       allow create: if isAuthenticated() &&
         request.resource.data.uid == request.auth.uid &&
         isValidCermatAttemptCreate(request.resource.data);
       allow update: if isAuthenticated() &&
         resource.data.uid == request.auth.uid &&
+        resource.data.get('resultsHidden', false) != true &&
         hasNoImmutableChanges(['id', 'uid', 'testId', 'subject', 'mode', 'createdAt', 'startedAt']) &&
         isValidCermatAttemptUpdate(request.resource.data);
       allow delete: if isTeacher() ||
-        (isAuthenticated() && resource.data.uid == request.auth.uid);
+        (isAuthenticated() &&
+         resource.data.uid == request.auth.uid &&
+         resource.data.get('resultsHidden', false) != true);
     }
 
     // Backend-only operational & audit collections (never readable/writable from clients)

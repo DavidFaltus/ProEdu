@@ -523,6 +523,75 @@ export default function CermatTestResult() {
     );
   }
 
+  const isResultsHiddenForViewer = Boolean(
+    !isTeacher && (test.hideResultsForStudents === true || attempt.resultsHidden === true)
+  );
+
+  if (isResultsHiddenForViewer) {
+    return (
+      <div className="max-w-2xl mx-auto py-12 sm:py-16 px-4 space-y-6">
+        <div className="bg-white rounded-[2rem] border border-gray-200/80 shadow-sm p-6 sm:p-10 text-center space-y-6">
+          <div className="w-16 h-16 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center mx-auto">
+            <CorrectCyanIcon size={34} />
+          </div>
+
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EEF2FF] text-[#2B44B8] border border-[#C7D2FE] text-xs font-black">
+              <span>{test.subject === 'cj' ? 'Český jazyk' : 'Matematika'}</span>
+              <span>•</span>
+              <span>{attempt.mode === 'exam' ? 'Režim zkoušky' : 'Tréninkový režim'}</span>
+            </div>
+            <h1 className="text-3xl sm:text-4xl font-playful text-gray-700 tracking-tight leading-tight">
+              Test byl úspěšně odevzdán
+            </h1>
+            <p className="text-base font-extrabold text-[#1E1B18]">{test.title}</p>
+          </div>
+
+          <p className="text-sm sm:text-base text-gray-600 font-medium leading-relaxed max-w-lg mx-auto">
+            Tvé odpovědi jsou bezpečně uloženy. Test ti zkontroluje lektor a zašle výsledky.
+          </p>
+
+          <div className="grid grid-cols-2 gap-3 max-w-md mx-auto pt-1">
+            <div className="rounded-2xl bg-[#FAF6EE] border border-gray-200/70 px-4 py-3 text-left">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-gray-500 uppercase tracking-wide">
+                <StreakYellowIcon size={14} />
+                <span>Čas řešení</span>
+              </div>
+              <div className="text-lg font-black text-[#1E1B18] font-mono mt-0.5">
+                {formatMmSs(attempt.elapsedSeconds)}
+              </div>
+            </div>
+            <div className="rounded-2xl bg-[#FAF6EE] border border-gray-200/70 px-4 py-3 text-left">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-gray-500 uppercase tracking-wide">
+                <CalendarBlueIcon size={14} />
+                <span>Odevzdáno</span>
+              </div>
+              <div className="text-xs font-extrabold text-[#1E1B18] mt-1 leading-snug">
+                {formatCzechDateTime(attempt.submittedAt || attempt.updatedAt)}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Link
+              to="/testy"
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F5C400] hover:bg-[#e7b900] text-[#1E1B18] border-b-4 border-[#C29B00] font-black text-sm shadow-xs transition-all"
+            >
+              <span aria-hidden="true">←</span>
+              <span>Zpět na přehled testů</span>
+            </Link>
+            <Link
+              to="/"
+              className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 font-extrabold text-sm shadow-2xs transition-all"
+            >
+              <span>Hlavní stránka</span>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const scorePercent = Math.min(100, Math.max(0, attempt.percentage));
   const scoreTier =
     scorePercent >= 75
@@ -669,6 +738,26 @@ export default function CermatTestResult() {
             </div>
           </div>
         </div>
+
+        {/* Teacher Feedback Banner (if teacher reviewed & left a note) */}
+        {attempt.teacherFeedback && (
+          <div className="rounded-2xl border-2 border-[#2B44B8]/25 bg-[#EEF2FF]/60 p-4 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2 text-xs font-black uppercase tracking-wider text-[#2B44B8]">
+                <SurveyBlueIcon size={16} />
+                <span>Hodnocení učitele{attempt.teacherReviewedByName ? ` (${attempt.teacherReviewedByName})` : ''}</span>
+              </div>
+              {attempt.teacherReviewedAt && (
+                <span className="text-[11px] font-bold text-gray-500">
+                  {formatCzechDateTime(attempt.teacherReviewedAt)}
+                </span>
+              )}
+            </div>
+            <p className="text-sm font-medium text-[#1E1B18] whitespace-pre-wrap leading-relaxed">
+              {attempt.teacherFeedback}
+            </p>
+          </div>
+        )}
 
         {/* Geometry Self-Assessment Info Banner */}
         {stats.selfAssessmentTotal > 0 && (

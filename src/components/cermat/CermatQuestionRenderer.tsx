@@ -291,6 +291,27 @@ export const CermatQuestionRenderer: React.FC<CermatQuestionRendererProps> = ({
           </div>
         )}
 
+        {/* Teacher manual adjustment / note (if teacher reviewed this question) */}
+        {showResult && (evaluation?.teacherNote || evaluation?.teacherAdjustedPoints !== undefined) && (
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 space-y-1 text-xs sm:text-sm">
+            <div className="font-extrabold text-indigo-900 flex flex-wrap items-center gap-2">
+              <span>Poznámka / úprava učitele</span>
+              {evaluation.teacherAdjustedPoints !== undefined && (
+                <span className="px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-[11px] font-black text-indigo-800">
+                  Upraveno na {evaluation.teacherAdjustedPoints} / {evaluation.maxPoints} b.
+                  {evaluation.autoEarnedPoints !== undefined &&
+                  evaluation.autoEarnedPoints !== evaluation.teacherAdjustedPoints
+                    ? ` (původně ${evaluation.autoEarnedPoints} b.)`
+                    : ''}
+                </span>
+              )}
+            </div>
+            {evaluation.teacherNote && (
+              <p className="text-indigo-950 font-medium whitespace-pre-wrap">{evaluation.teacherNote}</p>
+            )}
+          </div>
+        )}
+
         {/* Step-by-step solution explanation */}
         {hasSolution && (
           <section

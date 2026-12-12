@@ -15,6 +15,7 @@ import {
   WrongPinkIcon,
 } from '../../common/CustomIcon';
 import { CermatContentRenderer } from '../CermatContentRenderer';
+import { CermatZoomableMedia } from '../CermatZoomableMedia';
 
 export interface GeometryConstructionQuestionProps {
   question: CermatGeometryConstructionQuestion;
@@ -148,12 +149,18 @@ export const GeometryConstructionQuestion: React.FC<GeometryConstructionQuestion
         </div>
 
         {sanitizedPrintableSvg && (
-          <div className="rounded-xl border border-[#E5DDD0] bg-white p-3 sm:p-4 overflow-x-auto">
-            <div
-              className="w-full max-w-[520px] mx-auto [&_svg]:block [&_svg]:w-full [&_svg]:h-auto"
-              dangerouslySetInnerHTML={{ __html: sanitizedPrintableSvg }}
-            />
-          </div>
+          <CermatZoomableMedia
+            sanitizedSvg={sanitizedPrintableSvg}
+            alt={`Nákres k úloze ${question.displayNumber}`}
+            className="w-full"
+          >
+            <div className="rounded-xl border border-[#E5DDD0] bg-white p-3 sm:p-4 overflow-x-auto">
+              <div
+                className="w-full max-w-[520px] mx-auto [&_svg]:block [&_svg]:w-full [&_svg]:h-auto"
+                dangerouslySetInnerHTML={{ __html: sanitizedPrintableSvg }}
+              />
+            </div>
+          </CermatZoomableMedia>
         )}
       </div>
 
@@ -298,12 +305,18 @@ export const GeometryConstructionQuestion: React.FC<GeometryConstructionQuestion
                 <CorrectCyanIcon size={17} />
                 <span>Vzorová konstrukce</span>
               </div>
-              <div className="rounded-xl border border-emerald-200 bg-white p-3 sm:p-4 overflow-x-auto">
-                <div
-                  className="w-full max-w-[520px] mx-auto [&_svg]:block [&_svg]:w-full [&_svg]:h-auto"
-                  dangerouslySetInnerHTML={{ __html: sanitizedSolutionSvg }}
-                />
-              </div>
+              <CermatZoomableMedia
+                sanitizedSvg={sanitizedSolutionSvg}
+                alt={`Vzorová konstrukce k úloze ${question.displayNumber}`}
+                className="w-full"
+              >
+                <div className="rounded-xl border border-emerald-200 bg-white p-3 sm:p-4 overflow-x-auto">
+                  <div
+                    className="w-full max-w-[520px] mx-auto [&_svg]:block [&_svg]:w-full [&_svg]:h-auto"
+                    dangerouslySetInnerHTML={{ __html: sanitizedSolutionSvg }}
+                  />
+                </div>
+              </CermatZoomableMedia>
             </div>
           )}
 

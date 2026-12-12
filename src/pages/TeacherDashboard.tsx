@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useSidebar } from '../context/SidebarContext';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { Video, ShieldAlert } from 'lucide-react';
 import {
@@ -29,6 +30,7 @@ import { LiveLesson } from '../types';
 
 export default function TeacherDashboard() {
   const { profile: userProfile, isTeacher, loading: authLoading } = useAuth();
+  const { isCollapsed: isSidebarCollapsed } = useSidebar();
   const [searchParams, setSearchParams] = useSearchParams();
   const validTabs = ['practices', 'cermatTests', 'materials', 'students', 'inquiries', 'lessons', 'courses', 'surveys', 'orders', 'bugReports'];
   const tabParam = searchParams.get('tab');
@@ -119,7 +121,7 @@ export default function TeacherDashboard() {
   const bothExist = hasInquiries && hasLessons;
 
   return (
-    <div className="page-container w-full max-w-7xl mx-auto space-y-6 sm:space-y-8">
+    <div className={`page-container w-full mx-auto space-y-6 sm:space-y-8 ${isSidebarCollapsed ? 'max-w-none' : 'max-w-7xl'}`}>
       <section className="text-center space-y-3 max-w-3xl mx-auto">
         <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-black text-gray-700 tracking-tight font-playful">
           Učitelský panel

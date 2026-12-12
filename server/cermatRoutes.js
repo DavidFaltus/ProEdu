@@ -13,12 +13,26 @@
 
 import crypto from 'node:crypto';
 import { sanitizeHttpUrl, sanitizeSvg } from './utils/svgSanitizer.js';
+import {
+  deriveQuestionStatus,
+  evaluateCermatTest,
+  stripAnswersForHiddenResultsTest,
+  stripHiddenAttemptForStudent,
+} from './utils/cermatEvaluator.js';
 
 const COLLECTION_TESTS = 'cermatTests';
 const COLLECTION_FORMULAS = 'cermatFormulas';
 const COLLECTION_CONFIG = 'cermatConfig';
+const COLLECTION_ATTEMPTS = 'cermatTestAttempts';
+const COLLECTION_IMAGES = 'cermatTestImages';
+const COLLECTION_USERS = 'users';
 const DOC_FORMULAS_MATH = 'math';
 const DOC_CONFIG_CATALOG = 'catalog';
+
+const MAX_CERMAT_IMAGE_BINARY_BYTES = 700 * 1024; // 700 KB binary -> safely under 1 MiB Firestore doc limit
+const ALLOWED_RASTER_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const SAFE_CERMAT_IMAGE_ID_RE = /^[A-Za-z0-9_-]{8,120}$/;
+const SAFE_CERMAT_IMAGE_PATH_RE = /^\/api\/cermat-images\/[A-Za-z0-9_-]{8,120}$/;
 
 const VALID_SUBJECTS = new Set(['cj', 'ma']);
 const VALID_OPTION_KEYS = new Set(['A', 'B', 'C', 'D', 'E']);
@@ -158,6 +172,52 @@ export function validateSvgString(value, fieldLabel = 'svgMarkup') {
   return { ok: true, value: sanitized };
 }
 
+function detectRasterImageMagicBytes(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // GIF: GIF87a / GIF89a
+  if (
+    buf[0] === 0x47 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x38 &&
+    (buf[4] === 0x37 || buf[4] === 0x39) &&
+    buf[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
 function validateOptionalImageUrl(value, fieldLabel) {
   if (value === undefined || value === null || value === '') {
     return { ok: true, value: undefined };
@@ -169,6 +229,9 @@ function validateOptionalImageUrl(value, fieldLabel) {
   if (!trimmed) return { ok: true, value: undefined };
   if (trimmed.length > 500000) {
     return { ok: false, error: `Pole „${fieldLabel}“ přesahuje maximální velikost.` };
+  }
+  if (SAFE_CERMAT_IMAGE_PATH_RE.test(trimmed)) {
+    return { ok: true, value: trimmed };
   }
   const safe = sanitizeHttpUrl(trimmed, { allowDataImage: true });
   if (!safe) {
@@ -1083,6 +1146,10 @@ export function validateCermatTestPayload(raw) {
     return { ok: false, error: 'Pole „isLinkOnly“ musí být boolean (true/false).' };
   }
 
+  if (raw.hideResultsForStudents !== undefined && typeof raw.hideResultsForStudents !== 'boolean') {
+    return { ok: false, error: 'Pole „hideResultsForStudents“ musí být boolean (true/false).' };
+  }
+
   let normalizedShareToken;
   if (raw.shareToken !== undefined && raw.shareToken !== null && raw.shareToken !== '') {
     if (typeof raw.shareToken !== 'string' || !isValidCermatShareToken(raw.shareToken)) {
@@ -1143,6 +1210,9 @@ export function validateCermatTestPayload(raw) {
     isHidden,
     isLinkOnly,
     shareToken: isLinkOnly ? normalizedShareToken : undefined,
+    ...(raw.hideResultsForStudents !== undefined
+      ? { hideResultsForStudents: Boolean(raw.hideResultsForStudents) }
+      : {}),
     parentContexts,
     questions,
   });
@@ -1275,7 +1345,7 @@ function extractTestAccessMeta(test) {
   };
 }
 
-export function sanitizeCatalogTestForViewer(test, hasPaidAccess) {
+export function sanitizeCatalogTestForViewer(test, hasPaidAccess, isTeacher = false) {
   const safe = stripTestSecretFields(test);
   const questionCount = Array.isArray(test?.questions)
     ? test.questions.length
@@ -1291,8 +1361,13 @@ export function sanitizeCatalogTestForViewer(test, hasPaidAccess) {
     };
   }
 
+  const viewerSafe =
+    !isTeacher && safe?.hideResultsForStudents === true
+      ? stripAnswersForHiddenResultsTest(safe)
+      : safe;
+
   return {
-    ...safe,
+    ...viewerSafe,
     questionCount,
     locked: false,
   };
@@ -1353,9 +1428,10 @@ export function registerCermatRoutes(app, deps) {
         id: d.id,
         ...serializeTimestampFields(d.data() || {}),
       }));
+      const isTeacher = req.user?.role === 'teacher';
       const hasPaidAccess = Boolean(isUserPaidOrTeacher(req.user));
       const tests = filterPublicCermatTests(rawTests).map((t) =>
-        sanitizeCatalogTestForViewer(t, hasPaidAccess)
+        sanitizeCatalogTestForViewer(t, hasPaidAccess, isTeacher)
       );
 
       if (req.user) {
@@ -1367,6 +1443,298 @@ export function registerCermatRoutes(app, deps) {
     } catch (err) {
       console.error('[CERMAT Public Tests List Error]:', err);
       return res.status(500).json({ error: 'Nepodařilo se načíst seznam přijímačkových testů.' });
+    }
+  });
+
+  // Helper: find test document by ID or slug
+  async function findCermatTestDoc(rawTestId) {
+    const directSnap = await db.collection(COLLECTION_TESTS).doc(rawTestId).get();
+    if (directSnap.exists) return directSnap;
+    const slugQuery = await db
+      .collection(COLLECTION_TESTS)
+      .where('slug', '==', rawTestId)
+      .limit(1)
+      .get();
+    if (!slugQuery.empty) return slugQuery.docs[0];
+    return null;
+  }
+
+  function toEpochMsSafe(iso) {
+    if (!iso || typeof iso !== 'string') return 0;
+    const parsed = Date.parse(iso);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  // Student's own best scores across CERMAT tests (respects live hideResultsForStudents)
+  app.get('/api/cermat-tests/my-best-scores', requireAuth, async (req, res) => {
+    try {
+      const uid = req.user.uid;
+      const isTeacher = req.user?.role === 'teacher';
+      const [attemptsSnap, testsSnap] = await Promise.all([
+        db.collection(COLLECTION_ATTEMPTS).where('uid', '==', uid).get(),
+        db.collection(COLLECTION_TESTS).get(),
+      ]);
+
+      const hiddenByTestId = new Map();
+      for (const docSnap of testsSnap.docs) {
+        const data = docSnap.data() || {};
+        hiddenByTestId.set(docSnap.id, data.hideResultsForStudents === true);
+      }
+
+      const bestByTest = {};
+      for (const d of attemptsSnap.docs) {
+        const raw = serializeTimestampFields(d.data() || {});
+        if (raw.status !== 'submitted' || typeof raw.testId !== 'string') continue;
+
+        const isHiddenForViewer = !isTeacher && hiddenByTestId.get(raw.testId) === true;
+        const submittedTs = raw.submittedAt || raw.updatedAt || raw.startedAt || '';
+        const score = isHiddenForViewer ? 0 : Number(raw.score) || 0;
+        const maxScore = Number(raw.maxScore) || 50;
+        const percentage = isHiddenForViewer ? 0 : Number(raw.percentage) || 0;
+
+        const existing = bestByTest[raw.testId];
+        if (!existing) {
+          bestByTest[raw.testId] = {
+            bestScore: score,
+            maxScore,
+            bestPercentage: percentage,
+            attemptsCount: 1,
+            lastAttemptId: d.id,
+            lastSubmittedAt: submittedTs,
+            resultsHidden: isHiddenForViewer,
+          };
+        } else {
+          existing.attemptsCount += 1;
+          if (!isHiddenForViewer) {
+            if (
+              score > existing.bestScore ||
+              (score === existing.bestScore && percentage > existing.bestPercentage)
+            ) {
+              existing.bestScore = score;
+              existing.maxScore = maxScore;
+              existing.bestPercentage = percentage;
+            }
+          }
+          if (toEpochMsSafe(submittedTs) > toEpochMsSafe(existing.lastSubmittedAt)) {
+            existing.lastAttemptId = d.id;
+            existing.lastSubmittedAt = submittedTs;
+          }
+        }
+      }
+
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json({ bestByTest });
+    } catch (err) {
+      console.error('[CERMAT My Best Scores Error]:', err);
+      return res.status(500).json({ error: 'Nepodařilo se načíst přehled odevzdaných testů.' });
+    }
+  });
+
+  // Server-side authoritative submission & evaluation (mandatory for hidden-results tests, also supports standard tests)
+  app.post('/api/cermat-tests/:testId/submit', requireAuth, async (req, res) => {
+    const rawTestId = String(req.params.testId || '').trim();
+    if (!isValidCermatDocId(rawTestId)) {
+      return res.status(400).json({ error: 'Neplatné ID testu.' });
+    }
+
+    const body = isPlainObject(req.body) ? req.body : {};
+    const providedToken = String(
+      body.shareToken || req.query?.token || req.headers['x-cermat-share-token'] || ''
+    ).trim();
+
+    try {
+      const foundSnap = await findCermatTestDoc(rawTestId);
+      if (!foundSnap) {
+        return res.status(404).json({ error: 'Test nebyl nalezen.' });
+      }
+
+      const fullTest = {
+        id: foundSnap.id,
+        ...serializeTimestampFields(foundSnap.data() || {}),
+      };
+
+      const isTeacher = req.user?.role === 'teacher';
+      const hasPaidAccess = Boolean(isUserPaidOrTeacher(req.user));
+
+      if (!isTeacher) {
+        const isLinkOnlyTest =
+          fullTest.isLinkOnly === true &&
+          fullTest.isHidden !== true &&
+          isValidCermatShareToken(fullTest.shareToken);
+        const isPublicCatalogTest =
+          fullTest.isPublic === true && fullTest.isHidden !== true && fullTest.isLinkOnly !== true;
+
+        if (isLinkOnlyTest) {
+          if (!providedToken || !timingSafeTokenEqual(providedToken, fullTest.shareToken)) {
+            return res.status(404).json({ error: 'Test nebyl nalezen.' });
+          }
+        } else if (isPublicCatalogTest) {
+          if (!hasPaidAccess) {
+            return res.status(403).json({
+              error: 'Přijímačkové testy jsou dostupné pro předplatitele ProEducator Premium.',
+              code: 'PREMIUM_REQUIRED',
+            });
+          }
+        } else {
+          return res.status(404).json({ error: 'Test nebyl nalezen.' });
+        }
+      }
+
+      const rawAttemptId = typeof body.attemptId === 'string' ? body.attemptId.trim() : '';
+      const safeAttemptId =
+        rawAttemptId && /^[A-Za-z0-9_-]{4,160}$/.test(rawAttemptId)
+          ? rawAttemptId
+          : `cermat_${fullTest.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)}_${Date.now()}_${crypto
+              .randomBytes(3)
+              .toString('hex')}`;
+
+      const mode = body.mode === 'exam' ? 'exam' : 'training';
+      const answers = isPlainObject(body.answers) ? body.answers : {};
+      const flaggedQuestionIds = Array.isArray(body.flaggedQuestionIds)
+        ? body.flaggedQuestionIds.filter((x) => typeof x === 'string').slice(0, 60)
+        : [];
+      const selfAssessments = isPlainObject(body.selfAssessments) ? body.selfAssessments : {};
+      const checkedQuestionIds =
+        !isTeacher && fullTest.hideResultsForStudents === true
+          ? []
+          : Array.isArray(body.checkedQuestionIds)
+            ? body.checkedQuestionIds.filter((x) => typeof x === 'string').slice(0, 60)
+            : [];
+
+      const remainingSeconds = Math.max(
+        0,
+        Math.min(14400, Number.isFinite(Number(body.remainingSeconds)) ? Number(body.remainingSeconds) : 0)
+      );
+      const elapsedSeconds = Math.max(
+        0,
+        Math.min(14400, Number.isFinite(Number(body.elapsedSeconds)) ? Number(body.elapsedSeconds) : 0)
+      );
+
+      const attemptRef = db.collection(COLLECTION_ATTEMPTS).doc(safeAttemptId);
+      const existingSnap = await attemptRef.get();
+      const hideForStudent = !isTeacher && fullTest.hideResultsForStudents === true;
+
+      if (existingSnap.exists) {
+        const existingData = serializeTimestampFields(existingSnap.data() || {});
+        if (existingData.uid !== req.user.uid) {
+          return res.status(403).json({ error: 'Nemáte oprávnění upravovat cizí pokus.' });
+        }
+        if (existingData.status === 'submitted') {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return res.json({
+            attempt: hideForStudent ? stripHiddenAttemptForStudent(existingData) : existingData,
+            resultsHidden: hideForStudent,
+          });
+        }
+      }
+
+      const evaluation = evaluateCermatTest(fullTest, answers, selfAssessments);
+      const nowIso = new Date().toISOString();
+      const startedAt =
+        typeof body.startedAt === 'string' && body.startedAt.trim().length > 0 && body.startedAt.length <= 40
+          ? body.startedAt.trim()
+          : nowIso;
+      const createdAt =
+        existingSnap.exists && existingSnap.data()?.createdAt
+          ? serializeTimestampFields({ v: existingSnap.data().createdAt }).v
+          : startedAt;
+
+      const submittedDoc = stripUndefinedDeep({
+        id: safeAttemptId,
+        uid: req.user.uid,
+        testId: fullTest.id,
+        subject: fullTest.subject,
+        mode,
+        status: 'submitted',
+        answers,
+        flaggedQuestionIds,
+        selfAssessments,
+        checkedQuestionIds,
+        remainingSeconds,
+        elapsedSeconds,
+        score: Math.max(0, Math.min(100, evaluation.totalEarnedPoints)),
+        maxScore: Math.max(1, Math.min(100, evaluation.maxPoints || fullTest.maxPoints || 50)),
+        percentage: Math.max(0, Math.min(100, evaluation.percentage)),
+        questionResults: evaluation.questionResults,
+        resultsHidden: fullTest.hideResultsForStudents === true,
+        startedAt,
+        createdAt,
+        submittedAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      await attemptRef.set(submittedDoc);
+
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json({
+        attempt: hideForStudent ? stripHiddenAttemptForStudent(submittedDoc) : submittedDoc,
+        resultsHidden: hideForStudent,
+      });
+    } catch (err) {
+      console.error('[CERMAT Submit Attempt Error]:', err);
+      return res.status(500).json({ error: 'Nepodařilo se odevzdat a uložit test.' });
+    }
+  });
+
+  // Student reads their own submitted attempt (dynamically respects live test.hideResultsForStudents)
+  app.get('/api/cermat-tests/:testId/my-attempt', requireAuth, async (req, res) => {
+    const rawTestId = String(req.params.testId || '').trim();
+    if (!isValidCermatDocId(rawTestId)) {
+      return res.status(400).json({ error: 'Neplatné ID testu.' });
+    }
+    const attemptIdParam =
+      typeof req.query?.attemptId === 'string' ? req.query.attemptId.trim() : '';
+
+    try {
+      const foundSnap = await findCermatTestDoc(rawTestId);
+      if (!foundSnap) {
+        return res.status(404).json({ error: 'Test nebyl nalezen.' });
+      }
+      const fullTest = {
+        id: foundSnap.id,
+        ...serializeTimestampFields(foundSnap.data() || {}),
+      };
+      const isTeacher = req.user?.role === 'teacher';
+      const hideForStudent = !isTeacher && fullTest.hideResultsForStudents === true;
+
+      let matchedAttempt = null;
+      if (attemptIdParam && /^[A-Za-z0-9_-]{4,160}$/.test(attemptIdParam)) {
+        const snap = await db.collection(COLLECTION_ATTEMPTS).doc(attemptIdParam).get();
+        if (snap.exists) {
+          const data = { id: snap.id, ...serializeTimestampFields(snap.data() || {}) };
+          if (data.uid === req.user.uid && data.testId === fullTest.id && data.status === 'submitted') {
+            matchedAttempt = data;
+          }
+        }
+      } else {
+        const snap = await db.collection(COLLECTION_ATTEMPTS).where('uid', '==', req.user.uid).get();
+        for (const d of snap.docs) {
+          const data = { id: d.id, ...serializeTimestampFields(d.data() || {}) };
+          if (data.testId !== fullTest.id || data.status !== 'submitted') continue;
+          if (
+            !matchedAttempt ||
+            toEpochMsSafe(data.submittedAt || data.updatedAt || data.startedAt) >
+              toEpochMsSafe(
+                matchedAttempt.submittedAt || matchedAttempt.updatedAt || matchedAttempt.startedAt
+              )
+          ) {
+            matchedAttempt = data;
+          }
+        }
+      }
+
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!matchedAttempt) {
+        return res.json({ attempt: null, resultsHidden: hideForStudent });
+      }
+
+      return res.json({
+        attempt: hideForStudent ? stripHiddenAttemptForStudent(matchedAttempt) : matchedAttempt,
+        resultsHidden: hideForStudent,
+      });
+    } catch (err) {
+      console.error('[CERMAT My Attempt Error]:', err);
+      return res.status(500).json({ error: 'Nepodařilo se načíst výsledek testu.' });
     }
   });
 
@@ -1449,7 +1817,13 @@ export function registerCermatRoutes(app, deps) {
             testMeta: extractTestAccessMeta(test),
           });
         }
-        return res.json({ test: stripTestSecretFields(test) });
+        const safeLinkTest = stripTestSecretFields(test);
+        return res.json({
+          test:
+            safeLinkTest.hideResultsForStudents === true
+              ? stripAnswersForHiddenResultsTest(safeLinkTest)
+              : safeLinkTest,
+        });
       }
 
       // Standardní veřejný test v katalogu (pouze Premium / kurz / učitel)
@@ -1469,7 +1843,13 @@ export function registerCermatRoutes(app, deps) {
         });
       }
 
-      return res.json({ test: stripTestSecretFields(test) });
+      const safePublicTest = stripTestSecretFields(test);
+      return res.json({
+        test:
+          safePublicTest.hideResultsForStudents === true
+            ? stripAnswersForHiddenResultsTest(safePublicTest)
+            : safePublicTest,
+      });
     } catch (err) {
       console.error('[CERMAT Public Test Detail Error]:', err);
       return res.status(500).json({ error: 'Nepodařilo se načíst detail testu.' });
@@ -1494,9 +1874,123 @@ export function registerCermatRoutes(app, deps) {
     }
   });
 
+  // Serve uploaded CERMAT test images stored in Firestore (unguessable ID, strict raster MIME + nosniff)
+  app.get('/api/cermat-images/:imageId', async (req, res) => {
+    const imageId = String(req.params.imageId || '').trim();
+    if (!SAFE_CERMAT_IMAGE_ID_RE.test(imageId)) {
+      return res.status(400).json({ error: 'Neplatné ID obrázku.' });
+    }
+
+    try {
+      const snap = await db.collection(COLLECTION_IMAGES).doc(imageId).get();
+      if (!snap.exists) {
+        return res.status(404).json({ error: 'Obrázek nebyl nalezen.' });
+      }
+      const data = snap.data() || {};
+      const contentType = String(data.contentType || '').toLowerCase();
+      const base64 = typeof data.base64 === 'string' ? data.base64 : '';
+      if (!ALLOWED_RASTER_IMAGE_MIMES.has(contentType) || !base64) {
+        return res.status(404).json({ error: 'Obrázek nebyl nalezen.' });
+      }
+
+      const buf = Buffer.from(base64, 'base64');
+      if (!buf.length) {
+        return res.status(404).json({ error: 'Obrázek je prázdný.' });
+      }
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Length', String(buf.length));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return res.status(200).send(buf);
+    } catch (err) {
+      console.error('[CERMAT Image Fetch Error]:', err);
+      return res.status(500).json({ error: 'Nepodařilo se načíst obrázek.' });
+    }
+  });
+
   // ===========================================================================
   // TEACHER-ONLY ADMIN ENDPOINTS (strict Firebase ID token + teacher role)
   // ===========================================================================
+
+  // Upload a raster image for a CERMAT test question or parent context (stored in Firestore cermatTestImages)
+  app.post('/api/admin/cermat-images', requireAuth, requireTeacher, async (req, res) => {
+    const body = isPlainObject(req.body) ? req.body : {};
+    const rawDataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+    let contentType = typeof body.contentType === 'string' ? body.contentType.trim().toLowerCase() : '';
+    let rawBase64 = typeof body.base64 === 'string' ? body.base64.trim() : '';
+
+    if (rawDataUrl) {
+      const match = rawDataUrl.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i);
+      if (!match) {
+        return res.status(400).json({
+          error: 'Podporované jsou pouze obrázky JPG, PNG, WebP nebo GIF.',
+        });
+      }
+      contentType = match[1].toLowerCase();
+      rawBase64 = match[2].replace(/\s+/g, '');
+    } else {
+      rawBase64 = rawBase64.replace(/\s+/g, '');
+    }
+
+    if (!ALLOWED_RASTER_IMAGE_MIMES.has(contentType)) {
+      return res.status(400).json({
+        error: 'Podporované jsou pouze obrázky JPG, PNG, WebP nebo GIF.',
+      });
+    }
+    if (!rawBase64 || !/^[A-Za-z0-9+/=]+$/.test(rawBase64)) {
+      return res.status(400).json({ error: 'Neplatná data obrázku.' });
+    }
+
+    const buf = Buffer.from(rawBase64, 'base64');
+    if (buf.length === 0) {
+      return res.status(400).json({ error: 'Soubor obrázku je prázdný.' });
+    }
+    if (buf.length > MAX_CERMAT_IMAGE_BINARY_BYTES) {
+      return res.status(413).json({
+        error: 'Obrázek je příliš velký i po kompresi (max 700 KB). Zkuste menší rozlišení.',
+      });
+    }
+
+    const detectedMime = detectRasterImageMagicBytes(buf);
+    if (!detectedMime || !ALLOWED_RASTER_IMAGE_MIMES.has(detectedMime)) {
+      return res.status(400).json({
+        error: 'Soubor neodpovídá platnému formátu obrázku (JPG, PNG, WebP, GIF).',
+      });
+    }
+
+    const scope = body.scope === 'context' ? 'ctx' : 'q';
+    const safeItem =
+      String(body.itemId || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 24) || 'img';
+    const imageId = `cimg_${scope}_${safeItem}_${Date.now()}_${crypto.randomBytes(10).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+
+    try {
+      await db.collection(COLLECTION_IMAGES).doc(imageId).set({
+        id: imageId,
+        ownerId: req.user.uid,
+        scope,
+        itemId: safeItem,
+        contentType: detectedMime,
+        byteSize: buf.length,
+        base64: buf.toString('base64'),
+        createdAt: nowIso,
+      });
+
+      return res.status(201).json({
+        imageId,
+        url: `/api/cermat-images/${imageId}`,
+        contentType: detectedMime,
+        byteSize: buf.length,
+      });
+    } catch (err) {
+      console.error('[CERMAT Admin Image Upload Error]:', err);
+      return res.status(500).json({ error: 'Nepodařilo se uložit obrázek na server.' });
+    }
+  });
 
   app.get('/api/admin/cermat-tests', requireAuth, requireTeacher, async (_req, res) => {
     try {
@@ -1772,6 +2266,324 @@ export function registerCermatRoutes(app, deps) {
     } catch (err) {
       console.error('[CERMAT Admin Formulas Save Error]:', err);
       return res.status(500).json({ error: 'Nepodařilo se uložit přehled vzorců.' });
+    }
+  });
+
+  // ===========================================================================
+  // TEACHER-ONLY STUDENT ATTEMPTS & GRADING ENDPOINTS
+  // ===========================================================================
+
+  app.get('/api/admin/cermat-attempts', requireAuth, requireTeacher, async (req, res) => {
+    const testIdFilter =
+      typeof req.query?.testId === 'string' && req.query.testId.trim()
+        ? req.query.testId.trim()
+        : null;
+    const uidFilter =
+      typeof req.query?.uid === 'string' && req.query.uid.trim() ? req.query.uid.trim() : null;
+    const statusFilter =
+      req.query?.status === 'all' || req.query?.status === 'in_progress'
+        ? req.query.status
+        : 'submitted';
+
+    try {
+      const attemptsPromise = uidFilter
+        ? db.collection(COLLECTION_ATTEMPTS).where('uid', '==', uidFilter).get()
+        : testIdFilter
+          ? db.collection(COLLECTION_ATTEMPTS).where('testId', '==', testIdFilter).get()
+          : db.collection(COLLECTION_ATTEMPTS).get();
+
+      const [attemptsSnap, testsSnap, usersSnap] = await Promise.all([
+        attemptsPromise,
+        db.collection(COLLECTION_TESTS).get(),
+        db.collection(COLLECTION_USERS).get(),
+      ]);
+
+      const testsById = new Map();
+      const testsSummary = [];
+      for (const d of testsSnap.docs) {
+        const data = serializeTimestampFields(d.data() || {});
+        testsById.set(d.id, data);
+        testsSummary.push({
+          id: d.id,
+          title: data.title || d.id,
+          subject: data.subject || 'cj',
+          year: data.year || 0,
+          termLabel: data.termLabel || '',
+          maxPoints: data.maxPoints || 50,
+          hideResultsForStudents: Boolean(data.hideResultsForStudents),
+        });
+      }
+
+      const usersById = new Map();
+      for (const d of usersSnap.docs) {
+        const data = d.data() || {};
+        usersById.set(d.id, {
+          name: data.name || data.displayName || data.email || 'Neznámý student',
+          email: data.email || '',
+          role: data.role || 'free',
+        });
+      }
+
+      const attempts = [];
+      for (const d of attemptsSnap.docs) {
+        const raw = serializeTimestampFields(d.data() || {});
+        if (statusFilter !== 'all' && raw.status !== statusFilter) continue;
+        if (testIdFilter && raw.testId !== testIdFilter) continue;
+        if (uidFilter && raw.uid !== uidFilter) continue;
+
+        const student = usersById.get(raw.uid) || {
+          name: raw.uid === 'guest' ? 'Nepřihlášený host' : raw.uid || 'Neznámý student',
+          email: '',
+          role: 'free',
+        };
+        const testMeta = testsById.get(raw.testId);
+
+        attempts.push({
+          id: d.id,
+          ...raw,
+          studentName: student.name,
+          studentEmail: student.email,
+          studentRole: student.role,
+          testTitle: testMeta?.title || raw.testId || 'Neznámý test',
+          testTermLabel: testMeta?.termLabel || '',
+          testHideResultsForStudents: Boolean(testMeta?.hideResultsForStudents),
+        });
+      }
+
+      attempts.sort(
+        (a, b) =>
+          toEpochMsSafe(b.submittedAt || b.updatedAt || b.startedAt) -
+          toEpochMsSafe(a.submittedAt || a.updatedAt || a.startedAt)
+      );
+
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json({
+        attempts: attempts.slice(0, 500),
+        tests: sortCermatTests(testsSummary),
+      });
+    } catch (err) {
+      console.error('[CERMAT Admin Attempts List Error]:', err);
+      return res.status(500).json({ error: 'Nepodařilo se načíst výsledky studentů.' });
+    }
+  });
+
+  app.get('/api/admin/cermat-attempts/:attemptId', requireAuth, requireTeacher, async (req, res) => {
+    const attemptId = String(req.params.attemptId || '').trim();
+    if (!attemptId || !/^[A-Za-z0-9_-]{2,160}$/.test(attemptId)) {
+      return res.status(400).json({ error: 'Neplatné ID pokusu.' });
+    }
+
+    try {
+      const attemptSnap = await db.collection(COLLECTION_ATTEMPTS).doc(attemptId).get();
+      if (!attemptSnap.exists) {
+        return res.status(404).json({ error: 'Odevzdaný pokus nebyl nalezen.' });
+      }
+      const attempt = {
+        id: attemptSnap.id,
+        ...serializeTimestampFields(attemptSnap.data() || {}),
+      };
+
+      const [studentSnap, testSnap] = await Promise.all([
+        attempt.uid && attempt.uid !== 'guest'
+          ? db.collection(COLLECTION_USERS).doc(attempt.uid).get()
+          : Promise.resolve(null),
+        attempt.testId ? findCermatTestDoc(attempt.testId) : Promise.resolve(null),
+      ]);
+
+      const studentData = studentSnap?.exists ? studentSnap.data() || {} : null;
+      const student = {
+        uid: attempt.uid,
+        name:
+          studentData?.name ||
+          studentData?.displayName ||
+          studentData?.email ||
+          (attempt.uid === 'guest' ? 'Nepřihlášený host' : attempt.uid),
+        email: studentData?.email || '',
+        role: studentData?.role || 'free',
+      };
+
+      const test = testSnap
+        ? { id: testSnap.id, ...serializeTimestampFields(testSnap.data() || {}) }
+        : null;
+
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json({ attempt, student, test });
+    } catch (err) {
+      console.error('[CERMAT Admin Attempt Detail Error]:', err);
+      return res.status(500).json({ error: 'Nepodařilo se načíst detail odevzdaného testu.' });
+    }
+  });
+
+  app.patch('/api/admin/cermat-attempts/:attemptId', requireAuth, requireTeacher, async (req, res) => {
+    const attemptId = String(req.params.attemptId || '').trim();
+    if (!attemptId || !/^[A-Za-z0-9_-]{2,160}$/.test(attemptId)) {
+      return res.status(400).json({ error: 'Neplatné ID pokusu.' });
+    }
+
+    const body = isPlainObject(req.body) ? req.body : {};
+    const questionOverrides = isPlainObject(body.questionOverrides) ? body.questionOverrides : {};
+
+    let teacherFeedback;
+    if (body.teacherFeedback !== undefined) {
+      if (body.teacherFeedback === null || body.teacherFeedback === '') {
+        teacherFeedback = '';
+      } else {
+        const fbRes = validateSafeString(body.teacherFeedback, 'teacherFeedback', {
+          required: false,
+          maxLen: 2000,
+          trim: true,
+        });
+        if (!fbRes.ok) return res.status(400).json({ error: fbRes.error });
+        teacherFeedback = fbRes.value ?? '';
+      }
+    }
+
+    try {
+      const attemptRef = db.collection(COLLECTION_ATTEMPTS).doc(attemptId);
+      const attemptSnap = await attemptRef.get();
+      if (!attemptSnap.exists) {
+        return res.status(404).json({ error: 'Odevzdaný pokus nebyl nalezen.' });
+      }
+      const attempt = {
+        id: attemptSnap.id,
+        ...serializeTimestampFields(attemptSnap.data() || {}),
+      };
+
+      const testSnap = attempt.testId ? await findCermatTestDoc(attempt.testId) : null;
+      const fullTest = testSnap
+        ? { id: testSnap.id, ...serializeTimestampFields(testSnap.data() || {}) }
+        : null;
+
+      const baseResults =
+        attempt.questionResults && isPlainObject(attempt.questionResults)
+          ? structuredClone(attempt.questionResults)
+          : fullTest
+            ? evaluateCermatTest(fullTest, attempt.answers || {}, attempt.selfAssessments || {})
+                .questionResults
+            : {};
+
+      const questionsById = new Map();
+      if (fullTest && Array.isArray(fullTest.questions)) {
+        for (const q of fullTest.questions) {
+          questionsById.set(q.id, q);
+        }
+      }
+
+      for (const [qId, rawOverride] of Object.entries(questionOverrides)) {
+        if (!isPlainObject(rawOverride)) {
+          return res.status(400).json({ error: `Neplatná úprava u úlohy „${qId}“.` });
+        }
+        const existingEval = baseResults[qId];
+        const qDef = questionsById.get(qId);
+        if (!existingEval && !qDef) {
+          return res.status(400).json({ error: `Úloha „${qId}“ nebyla v testu nalezena.` });
+        }
+
+        const maxPts = Number(qDef?.maxPoints ?? existingEval?.maxPoints ?? 0);
+        const currentEval = existingEval || {
+          questionId: qId,
+          type: qDef.type,
+          earnedPoints: 0,
+          maxPoints: maxPts,
+          status: 'unanswered',
+        };
+
+        if (rawOverride.earnedPoints !== undefined) {
+          const pts = Number(rawOverride.earnedPoints);
+          if (!Number.isFinite(pts) || pts < 0 || pts > maxPts) {
+            return res.status(400).json({
+              error: `Body u úlohy ${qDef?.displayNumber || qId} musí být v rozmezí 0–${maxPts}.`,
+            });
+          }
+          const rounded = Math.round(pts * 100) / 100;
+          if (currentEval.autoEarnedPoints === undefined) {
+            currentEval.autoEarnedPoints = currentEval.earnedPoints;
+          }
+          currentEval.earnedPoints = rounded;
+          currentEval.teacherAdjustedPoints = rounded;
+          currentEval.status = deriveQuestionStatus(true, rounded, maxPts);
+        }
+
+        if (rawOverride.teacherNote !== undefined) {
+          if (rawOverride.teacherNote === null || rawOverride.teacherNote === '') {
+            delete currentEval.teacherNote;
+          } else {
+            const noteRes = validateSafeString(rawOverride.teacherNote, `teacherNote[${qId}]`, {
+              required: false,
+              maxLen: 1000,
+              trim: true,
+            });
+            if (!noteRes.ok) return res.status(400).json({ error: noteRes.error });
+            currentEval.teacherNote = noteRes.value;
+          }
+        }
+
+        baseResults[qId] = currentEval;
+      }
+
+      let totalEarned = 0;
+      for (const ev of Object.values(baseResults)) {
+        totalEarned += Number(ev?.earnedPoints) || 0;
+      }
+      const maxScore = Number(fullTest?.maxPoints || attempt.maxScore || 50);
+      const clampedScore = Math.max(0, Math.min(maxScore, Math.round(totalEarned * 100) / 100));
+      const percentage = maxScore > 0 ? Math.round((clampedScore / maxScore) * 100) : 0;
+      const nowIso = new Date().toISOString();
+
+      let reviewerName = req.user.name || req.user.email || 'Učitel';
+      try {
+        const teacherDoc = await db.collection(COLLECTION_USERS).doc(req.user.uid).get();
+        if (teacherDoc.exists) {
+          const td = teacherDoc.data() || {};
+          reviewerName = td.name || td.displayName || reviewerName;
+        }
+      } catch {
+        // Fallback to token info
+      }
+
+      const updatedDoc = stripUndefinedDeep({
+        ...attempt,
+        questionResults: baseResults,
+        score: clampedScore,
+        maxScore,
+        percentage,
+        teacherFeedback:
+          teacherFeedback !== undefined
+            ? teacherFeedback || undefined
+            : attempt.teacherFeedback || undefined,
+        teacherReviewedAt: nowIso,
+        teacherReviewedBy: req.user.uid,
+        teacherReviewedByName: reviewerName,
+        updatedAt: nowIso,
+      });
+
+      await attemptRef.set(updatedDoc);
+
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json({ attempt: updatedDoc });
+    } catch (err) {
+      console.error('[CERMAT Admin Attempt Grade Update Error]:', err);
+      return res.status(500).json({ error: 'Nepodařilo se uložit hodnocení učitele.' });
+    }
+  });
+
+  app.delete('/api/admin/cermat-attempts/:attemptId', requireAuth, requireTeacher, async (req, res) => {
+    const attemptId = String(req.params.attemptId || '').trim();
+    if (!attemptId || !/^[A-Za-z0-9_-]{2,160}$/.test(attemptId)) {
+      return res.status(400).json({ error: 'Neplatné ID pokusu.' });
+    }
+
+    try {
+      const ref = db.collection(COLLECTION_ATTEMPTS).doc(attemptId);
+      const snap = await ref.get();
+      if (!snap.exists) {
+        return res.status(404).json({ error: 'Odevzdaný pokus nebyl nalezen.' });
+      }
+      await ref.delete();
+      return res.json({ deleted: true, id: attemptId });
+    } catch (err) {
+      console.error('[CERMAT Admin Attempt Delete Error]:', err);
+      return res.status(500).json({ error: 'Nepodařilo se smazat odevzdaný pokus.' });
     }
   });
 }

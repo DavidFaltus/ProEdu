@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, Link } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { TimerProvider } from './context/TimerContext';
+import { SidebarProvider, useSidebar } from './context/SidebarContext';
 import { Toaster } from './components/ui/sonner';
 import StudentSidebar from './components/StudentSidebar';
 import AuthModal from './components/AuthModal';
@@ -10,7 +11,7 @@ import FloatingTimer from './components/FloatingTimer';
 import BugReportButton from './components/common/BugReportButton';
 import LiveLessonNotificationWatcher from './components/LiveLessonNotificationWatcher';
 import ErrorBoundary from './components/ErrorBoundary';
-import { Menu, X, LayoutDashboard, Bell, Lock, LogIn, ShieldCheck } from 'lucide-react';
+import { Menu, X, LayoutDashboard, Bell, Lock, LogIn, ShieldCheck, ChevronRight } from 'lucide-react';
 import { BrainPinkIcon, MaterialYellowIcon, BookCyanIcon, CapIcon, StarYellowIcon, JokerBlueIcon, SurveyBlueIcon } from './components/common/CustomIcon';
 import { useNotifications } from './hooks/useNotifications';
 import NotificationPopover from './components/NotificationPopover';
@@ -112,6 +113,7 @@ function DashboardRedirect() {
 
 function AppContent() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { isCollapsed: isSidebarCollapsed, setIsCollapsed: setSidebarCollapsed } = useSidebar();
   const location = useLocation();
   const { user, profile, loading, isPremium, isTeacher, jokers, openAuthModal } = useAuth();
   const { notifications, unreadCount, markAllAsRead } = useNotifications();
@@ -180,10 +182,25 @@ function AppContent() {
 
   return (
     <div className="min-h-[100dvh] bg-[#FAF6EE] text-[#1E1B18] font-sans flex flex-col md:flex-row overflow-hidden">
-      {/* Desktop Sidebar */}
-      <div className="hidden md:block">
-        <StudentSidebar />
-      </div>
+      {/* Desktop Sidebar (collapsible to 0px) */}
+      {!isSidebarCollapsed && (
+        <div className="hidden md:block shrink-0">
+          <StudentSidebar onCollapse={() => setSidebarCollapsed(true)} />
+        </div>
+      )}
+
+      {/* Floating Reopen Arrow when Desktop Sidebar is Hidden */}
+      {isSidebarCollapsed && (
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed(false)}
+          title="Zobrazit boční menu"
+          aria-label="Zobrazit boční menu"
+          className="hidden md:inline-flex items-center justify-center fixed left-3 top-4 z-40 w-9 h-9 rounded-xl bg-white/95 hover:bg-[#F5C400] text-gray-600 hover:text-[#1E1B18] border border-gray-200/90 hover:border-[#C29B00] shadow-md backdrop-blur-sm transition-all cursor-pointer"
+        >
+          <ChevronRight size={18} />
+        </button>
+      )}
 
       {/* Mobile Top Bar */}
       <div className="md:hidden flex items-center justify-between px-3.5 sm:px-5 py-2.5 bg-white/95 backdrop-blur-md border-b border-gray-100 sticky top-0 z-40 h-14">
@@ -303,7 +320,12 @@ function AppContent() {
 
       {/* Main Content Area */}
       <main className="flex-grow flex flex-col h-[calc(100dvh-56px)] md:h-[100dvh] overflow-y-auto relative overscroll-y-contain">
-        <div className="flex-grow p-3.5 sm:p-5 md:p-8 lg:p-10 max-w-[1600px] w-full mx-auto pb-[calc(env(safe-area-inset-bottom,0px)+5.5rem)] md:pb-24">
+        <div
+          className={cn(
+            'flex-grow p-3.5 sm:p-5 md:p-8 lg:p-10 w-full mx-auto pb-[calc(env(safe-area-inset-bottom,0px)+5.5rem)] md:pb-24 transition-[max-width,padding] duration-200',
+            isSidebarCollapsed ? 'max-w-none md:pl-16 lg:pl-16' : 'max-w-[1600px]'
+          )}
+        >
           <React.Suspense fallback={<RouteSkeleton />}>
             <Routes>
               {/* Hlavní stránka = Nástěnka studenta */}
@@ -470,9 +492,11 @@ export default function App() {
     <ErrorBoundary>
       <AuthProvider>
         <TimerProvider>
-          <Router basename={basename}>
-            <AppContent />
-          </Router>
+          <SidebarProvider>
+            <Router basename={basename}>
+              <AppContent />
+            </Router>
+          </SidebarProvider>
         </TimerProvider>
       </AuthProvider>
     </ErrorBoundary>

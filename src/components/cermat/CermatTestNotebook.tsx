@@ -95,7 +95,9 @@ export function CermatTestNotebook({
     : hasAnyDraft
       ? 'ROZPRACOVÁNO'
       : bestScore
-        ? 'SPLNĚNO'
+        ? bestScore.resultsHidden
+          ? 'ODEVZDÁNO'
+          : 'SPLNĚNO'
         : null;
 
   const primaryCtaLabel = isLocked
@@ -287,17 +289,23 @@ export function CermatTestNotebook({
               Rozpracováno ({resolvedDraftAnsweredCount} z {totalQuestionCount})
             </p>
           ) : bestScore ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onViewResult(test, bestScore.lastAttemptId);
-              }}
-              className="text-[11.5px] font-bold text-white/95 hover:text-white hover:underline text-center cursor-pointer leading-snug transition-colors"
-            >
-              Nejlepší skóre {bestScore.bestScore} / {bestScore.maxScore} b.{' '}
-              <span className="whitespace-nowrap">· {bestScore.attemptsCount}×&nbsp;→</span>
-            </button>
+            bestScore.resultsHidden ? (
+              <p className="text-[11.5px] font-bold text-white/95 leading-snug text-center">
+                Odevzdáno · {bestScore.attemptsCount}×
+              </p>
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onViewResult(test, bestScore.lastAttemptId);
+                }}
+                className="text-[11.5px] font-bold text-white/95 hover:text-white hover:underline text-center cursor-pointer leading-snug transition-colors"
+              >
+                Nejlepší skóre {bestScore.bestScore} / {bestScore.maxScore} b.{' '}
+                <span className="whitespace-nowrap">· {bestScore.attemptsCount}×&nbsp;→</span>
+              </button>
+            )
           ) : (
             <p className="text-xs font-semibold text-white/80 leading-snug text-center">
               Zatím nezkoušeno

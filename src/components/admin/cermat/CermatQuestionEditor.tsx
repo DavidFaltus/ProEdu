@@ -1879,8 +1879,13 @@ const ShortTextInputEditor: React.FC<{
   onChange: (next: CermatShortTextInputQuestion) => void;
 }> = ({ question, onChange }) => {
   const handleAddField = () => {
-    const nextIdx = question.fields.length + 1;
-    const subNum = `${question.displayNumber || question.number}.${nextIdx}`;
+    const existingIds = new Set(question.fields.map((f) => f.id));
+    let nextIdx = question.fields.length + 1;
+    let subNum = `${question.displayNumber || question.number}.${nextIdx}`;
+    while (existingIds.has(subNum)) {
+      nextIdx += 1;
+      subNum = `${question.displayNumber || question.number}.${nextIdx}`;
+    }
     onChange({
       ...question,
       fields: [
@@ -2039,11 +2044,19 @@ const ShortTextInputEditor: React.FC<{
                   value={field.subNumber || ''}
                   onChange={(e) => {
                     const val = e.target.value;
+                    const trimmed = val.trim();
+                    const otherIds = new Set(
+                      question.fields.filter((_, i) => i !== idx).map((f) => f.id)
+                    );
                     onChange({
                       ...question,
                       fields: question.fields.map((f, i) =>
                         i === idx
-                          ? { ...f, subNumber: val || undefined, id: val || f.id }
+                          ? {
+                              ...f,
+                              subNumber: val || undefined,
+                              id: trimmed && !otherIds.has(trimmed) ? trimmed : f.id,
+                            }
                           : f
                       ),
                     });

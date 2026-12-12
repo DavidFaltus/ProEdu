@@ -81,22 +81,48 @@ export const ShortTextInputQuestion: React.FC<ShortTextInputQuestionProps> = ({
     });
   };
 
-  const renderAcceptedAnswers = (field: CermatShortTextField, fallbackExpected?: string) => {
-    const list =
-      field.acceptedAnswers.length > 0
-        ? field.acceptedAnswers
-        : fallbackExpected
-          ? [fallbackExpected]
-          : [];
+  const renderAcceptedAnswers = (
+    field: CermatShortTextField,
+    fallbackExpected?: string,
+    isFieldCorrect = false
+  ) => {
+    let list: string[];
+    let displayMode: 'text' | 'math' = field.evaluationMode;
+
+    if (question.unorderedSet && fallbackExpected) {
+      const matchedField = question.fields.find(
+        (f) => f.acceptedAnswers?.[0] === fallbackExpected
+      );
+      if (matchedField && matchedField.acceptedAnswers.length > 0) {
+        list = matchedField.acceptedAnswers;
+        displayMode = matchedField.evaluationMode;
+      } else {
+        list = [fallbackExpected];
+      }
+    } else {
+      list =
+        field.acceptedAnswers.length > 0
+          ? field.acceptedAnswers
+          : fallbackExpected
+            ? [fallbackExpected]
+            : [];
+    }
+
     if (list.length === 0) return null;
+
+    const labelText = question.unorderedSet
+      ? isFieldCorrect
+        ? 'Uznaná odpověď:'
+        : 'Chybějící správná odpověď:'
+      : 'Správná odpověď:';
 
     return (
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        <span className="font-bold text-[#5c554e]">Správná odpověď:</span>
+        <span className="font-bold text-[#5c554e]">{labelText}</span>
         {list.map((ans, idx) => (
           <React.Fragment key={`${ans}-${idx}`}>
             <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-bold text-emerald-900">
-              {field.evaluationMode === 'math' ? (
+              {displayMode === 'math' ? (
                 <CermatContentRenderer text={formatAcceptedAnswer(ans, 'math')} inline />
               ) : (
                 ans
@@ -224,13 +250,41 @@ export const ShortTextInputQuestion: React.FC<ShortTextInputQuestionProps> = ({
 
               {showResult && (
                 <div className="pt-1">
-                  {renderAcceptedAnswers(field, subResult?.expectedValue)}
+                  {renderAcceptedAnswers(field, subResult?.expectedValue, isCorrect)}
                 </div>
               )}
             </div>
           );
         })}
       </div>
+
+      {/* Unordered set complete answer key summary */}
+      {showResult && question.unorderedSet && question.fields.length > 1 && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/55 px-3.5 py-2.5 flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="font-extrabold text-emerald-900">
+            Všechny správné odpovědi (v libovolném pořadí):
+          </span>
+          {question.fields
+            .map((f) => ({
+              label: f.acceptedAnswers?.[0] || '',
+              mode: f.evaluationMode,
+              id: f.id,
+            }))
+            .filter((item) => item.label.length > 0)
+            .map((item, idx) => (
+              <span
+                key={`${item.id}-${idx}`}
+                className="inline-flex items-center rounded-md border border-emerald-300 bg-white px-2 py-0.5 font-bold text-emerald-900"
+              >
+                {item.mode === 'math' ? (
+                  <CermatContentRenderer text={formatAcceptedAnswer(item.label, 'math')} inline />
+                ) : (
+                  item.label
+                )}
+              </span>
+            ))}
+        </div>
+      )}
     </div>
   );
 };

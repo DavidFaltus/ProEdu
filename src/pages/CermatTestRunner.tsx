@@ -12,6 +12,7 @@ import {
   SurveyBlueIcon,
 } from '../components/common/CustomIcon';
 import { useAuth } from '../context/AuthContext';
+import { useSidebar } from '../context/SidebarContext';
 import {
   clearDraftAttempt,
   createFreshAttempt,
@@ -69,6 +70,7 @@ export default function CermatTestRunner() {
     isTeacher,
     openAuthModal,
   } = useAuth();
+  const { isCollapsed: isSidebarCollapsed } = useSidebar();
 
   const mode: CermatTestMode = searchParams.get('mode') === 'exam' ? 'exam' : 'training';
   const isFreshRequested = searchParams.get('fresh') === '1';
@@ -283,11 +285,16 @@ export default function CermatTestRunner() {
       setIsSubmitting(true);
       setIsSubmitDialogOpen(false);
       try {
-        const submitted = await submitCermatAttempt(test, attemptRef.current, user?.uid);
+        const submitted = await submitCermatAttempt(test, attemptRef.current, user?.uid, {
+          shareToken,
+        });
         attemptRef.current = submitted;
         setAttempt(submitted);
+        const hiddenForStudent = Boolean(test.hideResultsForStudents && !isTeacher);
         if (isAutoSubmit) {
           toast.warning('Časový limit vypršel – test byl automaticky odevzdán.');
+        } else if (hiddenForStudent) {
+          toast.success('Test byl úspěšně odevzdán ke kontrole učiteli.');
         } else {
           toast.success('Test byl úspěšně odevzdán a vyhodnocen.');
         }
@@ -297,12 +304,16 @@ export default function CermatTestRunner() {
         });
       } catch (err) {
         console.error('Chyba při odevzdávání přijímačkového testu:', err);
-        toast.error('Nepodařilo se odevzdat test. Zkus to prosím znovu.');
+        toast.error(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Nepodařilo se odevzdat test. Zkus to prosím znovu.'
+        );
         autoSubmittedRef.current = false;
         setIsSubmitting(false);
       }
     },
-    [test, isSubmitting, user?.uid, shareToken, navigate]
+    [test, isSubmitting, user?.uid, shareToken, isTeacher, navigate]
   );
 
   // 1-second timer tick (countdown in exam mode, elapsed in both modes)
@@ -736,10 +747,12 @@ export default function CermatTestRunner() {
   }
 
   const isExamMode = attempt.mode === 'exam';
+  const isResultsHiddenForStudent = Boolean(test.hideResultsForStudents && !isTeacher);
+  const canUseInstantCheck = !isExamMode && !isResultsHiddenForStudent;
   const isTimeWarning = isExamMode && attempt.remainingSeconds <= 300;
   const isCurrentFlagged = attempt.flaggedQuestionIds.includes(currentQuestion.id);
   const isCurrentChecked =
-    !isExamMode && Boolean(attempt.checkedQuestionIds?.includes(currentQuestion.id));
+    canUseInstantCheck && Boolean(attempt.checkedQuestionIds?.includes(currentQuestion.id));
   const currentEvaluation = isCurrentChecked
     ? trainingEvaluationsById[currentQuestion.id]
     : undefined;
@@ -788,7 +801,7 @@ export default function CermatTestRunner() {
       <div className="space-y-3">
         <CermatQuestionRenderer
           question={currentQuestion}
-          mode={attempt.mode}
+          mode={isResultsHiddenForStudent ? 'exam' : attempt.mode}
           answer={attempt.answers[currentQuestion.id]}
           onAnswerChange={(ans) => handleAnswerChange(currentQuestion.id, ans)}
           evaluation={currentEvaluation}
@@ -821,7 +834,7 @@ export default function CermatTestRunner() {
               <span>{isCurrentFlagged ? 'Označeno k kontrole' : 'Označit vlaječkou'}</span>
             </button>
 
-            {!isExamMode && !isCurrentChecked && (
+            {canUseInstantCheck && !isCurrentChecked && (
               <button
                 type="button"
                 onClick={handleCheckCurrentQuestion}
@@ -832,7 +845,7 @@ export default function CermatTestRunner() {
               </button>
             )}
 
-            {!isExamMode && isCurrentChecked && (
+            {canUseInstantCheck && isCurrentChecked && (
               <button
                 type="button"
                 onClick={handleHideTrainingCheck}
@@ -1113,7 +1126,10 @@ export default function CermatTestRunner() {
           <div className="lg:grid lg:grid-cols-12 lg:gap-6 items-start">
             <aside
               aria-label="Výchozí text nebo zadání"
-              className="hidden lg:block lg:col-span-5 xl:col-span-5 lg:sticky lg:top-24 lg:max-h-[calc(100vh-8.5rem)] lg:overflow-y-auto bg-white rounded-[1.75rem] border border-gray-200/80 shadow-xs p-5 xl:p-6 space-y-3.5"
+              className={cn(
+                'hidden lg:block lg:sticky lg:top-24 lg:max-h-[calc(100vh-8.5rem)] lg:overflow-y-auto bg-white rounded-[1.75rem] border border-gray-200/80 shadow-xs p-5 xl:p-6 space-y-3.5 transition-all',
+                isSidebarCollapsed ? 'lg:col-span-6 xl:col-span-6' : 'lg:col-span-5 xl:col-span-5'
+              )}
             >
               <div className="space-y-1 pb-2.5 border-b border-gray-100">
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EEF2FF] text-[#2B44B8] text-[11px] font-black uppercase tracking-wider">
@@ -1137,11 +1153,15 @@ export default function CermatTestRunner() {
               />
             </aside>
 
-            <div className="lg:col-span-7 xl:col-span-7">{questionCard}</div>
+            <div className={cn(isSidebarCollapsed ? 'lg:col-span-6 xl:col-span-6' : 'lg:col-span-7 xl:col-span-7')}>
+              {questionCard}
+            </div>
           </div>
         </div>
       ) : (
-        <div className="max-w-4xl mx-auto">{questionCard}</div>
+        <div className={cn('mx-auto transition-[max-width] duration-200', isSidebarCollapsed ? 'max-w-6xl' : 'max-w-4xl')}>
+          {questionCard}
+        </div>
       )}
 
       {/* Formula Sheet Modal (Math only) */}
@@ -1158,10 +1178,12 @@ export default function CermatTestRunner() {
         <DialogContent className="rounded-[2rem] p-6 sm:p-7 max-w-md bg-white border border-gray-200 shadow-2xl">
           <DialogHeader className="space-y-2">
             <DialogTitle className="text-xl sm:text-2xl font-black text-[#1E1B18]">
-              Odevzdat test k vyhodnocení?
+              {isResultsHiddenForStudent ? 'Odevzdat test ke kontrole?' : 'Odevzdat test k vyhodnocení?'}
             </DialogTitle>
             <DialogDescription className="text-sm text-gray-600 font-medium">
-              Po odevzdání se zobrazí celkové skóre, správné odpovědi i podrobný postup řešení všech úloh.
+              {isResultsHiddenForStudent
+                ? 'Po odevzdání budou tvé odpovědi uloženy a předány učiteli ke kontrole. Výsledky a správné odpovědi jsou u tohoto testu skryty.'
+                : 'Po odevzdání se zobrazí celkové skóre, správné odpovědi i podrobný postup řešení všech úloh.'}
             </DialogDescription>
           </DialogHeader>
 
@@ -1274,12 +1296,12 @@ export default function CermatTestRunner() {
                     className="w-4 h-4 border-2 border-[#1E1B18] border-t-transparent rounded-full animate-spin"
                     aria-hidden="true"
                   />
-                  <span>Vyhodnocuji…</span>
+                  <span>{isResultsHiddenForStudent ? 'Odevzdávám…' : 'Vyhodnocuji…'}</span>
                 </>
               ) : (
                 <>
                   <SurveyBlueIcon size={16} />
-                  <span>Odevzdat a vyhodnotit</span>
+                  <span>{isResultsHiddenForStudent ? 'Odevzdat test' : 'Odevzdat a vyhodnotit'}</span>
                 </>
               )}
             </button>

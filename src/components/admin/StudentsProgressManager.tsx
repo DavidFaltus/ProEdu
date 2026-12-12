@@ -55,8 +55,11 @@ import {
 } from '../../services/calendarService';
 import { Course, TodoItem } from '../../types';
 import { toast } from 'sonner';
-import { TeamBlueIcon, CorrectCyanIcon, StarYellowIcon, StarPinkIcon, CapIcon, BrainPinkIcon, BookCyanIcon, CalendarBlueIcon } from '../common/CustomIcon';
+import { TeamBlueIcon, CorrectCyanIcon, StarYellowIcon, StarPinkIcon, CapIcon, BrainPinkIcon, BookCyanIcon, CalendarBlueIcon, SurveyBlueIcon } from '../common/CustomIcon';
 import AssignPracticeModal from './AssignPracticeModal';
+import { adminFetchCermatAttempts } from '../../services/cermatTestService';
+import type { AdminCermatAttemptSummary, CermatUserAttempt } from '../../types/cermat';
+import { CermatAttemptDetailModal } from './cermat/CermatAttemptDetailModal';
 
 export default function StudentsProgressManager() {
   const [students, setStudents] = useState<StudentProgressItem[]>([]);
@@ -116,6 +119,11 @@ export default function StudentsProgressManager() {
   const [loadingStudentDetails, setLoadingStudentDetails] = useState(false);
   const [detailRefreshTick, setDetailRefreshTick] = useState(0);
 
+  // CERMAT testy vybraného studenta
+  const [studentCermatAttempts, setStudentCermatAttempts] = useState<AdminCermatAttemptSummary[]>([]);
+  const [loadingStudentCermat, setLoadingStudentCermat] = useState(false);
+  const [activeCermatAttemptId, setActiveCermatAttemptId] = useState<string | null>(null);
+
   const loadStudentTodos = async (studentUid: string) => {
     setLoadingStudentTodos(true);
     try {
@@ -164,6 +172,37 @@ export default function StudentsProgressManager() {
         if (!cancelled) {
           setLoadingStudentDetails(false);
         }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedStudentId, detailRefreshTick]);
+
+  // Načtení odevzdaných přijímačkových testů vybraného studenta
+  useEffect(() => {
+    if (!selectedStudentId) {
+      setStudentCermatAttempts([]);
+      setLoadingStudentCermat(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingStudentCermat(true);
+    adminFetchCermatAttempts({ uid: selectedStudentId, status: 'submitted' })
+      .then((res) => {
+        if (!cancelled) {
+          setStudentCermatAttempts(res.attempts);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.warn('Nepodařilo se načíst přijímačkové testy studenta:', err);
+          setStudentCermatAttempts([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingStudentCermat(false);
       });
 
     return () => {
@@ -1126,6 +1165,98 @@ export default function StudentsProgressManager() {
                 )}
               </div>
 
+              {/* ODEVZDANÉ PŘIJÍMAČKOVÉ TESTY (CERMAT) STUDENTA */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <SurveyBlueIcon size={20} />
+                    <h4 className="font-black text-gray-900 text-base sm:text-lg">
+                      Odevzdané přijímačkové testy ({studentCermatAttempts.length})
+                    </h4>
+                  </div>
+                </div>
+
+                {loadingStudentCermat ? (
+                  <Card className="rounded-3xl border border-gray-200 p-6 text-center bg-white text-xs font-bold text-gray-500">
+                    Načítání výsledků testů studenta…
+                  </Card>
+                ) : studentCermatAttempts.length === 0 ? (
+                  <Card className="rounded-3xl border border-dashed border-gray-200 p-6 text-center bg-white space-y-1">
+                    <p className="text-gray-600 font-bold text-sm">
+                      Žádné odevzdané přijímačkové testy
+                    </p>
+                    <p className="text-gray-400 text-xs">
+                      Student zatím neodevzdal žádný test ze sekce Testy.
+                    </p>
+                  </Card>
+                ) : (
+                  <div className="space-y-2.5">
+                    {studentCermatAttempts.map((ca) => {
+                      const pct = Math.min(100, Math.max(0, Number(ca.percentage) || 0));
+                      return (
+                        <div
+                          key={ca.id}
+                          className="bg-white p-4 rounded-3xl border border-gray-200/80 shadow-2xs hover:border-[#2B44B8]/40 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  'text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md border',
+                                  ca.subject === 'ma'
+                                    ? 'bg-pink-50 text-[#B80053] border-pink-200'
+                                    : 'bg-cyan-50 text-cyan-900 border-cyan-200'
+                                )}
+                              >
+                                {ca.subject === 'ma' ? 'Matematika' : 'Český jazyk'}
+                              </span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-gray-100 text-gray-600">
+                                {ca.mode === 'exam' ? 'Zkouška' : 'Trénink'}
+                              </span>
+                              {ca.teacherReviewedAt && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                  Zkontrolováno učitelem
+                                </span>
+                              )}
+                              <span className="text-[11px] text-gray-400 font-semibold flex items-center gap-1">
+                                <Clock size={12} />
+                                {formatDate(safeToDate(ca.submittedAt || ca.updatedAt))}
+                              </span>
+                            </div>
+                            <h5 className="font-bold text-gray-900 text-sm sm:text-base truncate">
+                              {ca.testTitle}
+                            </h5>
+                          </div>
+
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <div className="text-right">
+                              <span
+                                className={cn(
+                                  'px-2.5 py-1 rounded-xl text-xs font-black border font-mono inline-block',
+                                  getScoreBadgeColor(pct)
+                                )}
+                              >
+                                {pct}%
+                              </span>
+                              <div className="text-[11px] font-bold text-gray-500 mt-0.5">
+                                {ca.score} / {ca.maxScore} b.
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setActiveCermatAttemptId(ca.id)}
+                              className="px-3.5 py-2 rounded-xl bg-[#2B44B8] hover:bg-[#223799] text-white text-xs font-bold cursor-pointer shadow-2xs"
+                            >
+                              Zkontrolovat
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
             </div>
           )}
         </div>
@@ -1375,6 +1506,35 @@ export default function StudentsProgressManager() {
           if (selectedStudentId) {
             loadStudentTodos(selectedStudentId);
           }
+        }}
+      />
+
+      {/* DETAIL ODEVZDANÉHO PŘIJÍMAČKOVÉHO TESTU STUDENTA */}
+      <CermatAttemptDetailModal
+        attemptId={activeCermatAttemptId}
+        onClose={() => setActiveCermatAttemptId(null)}
+        onUpdated={(updated: CermatUserAttempt) => {
+          setStudentCermatAttempts((prev) =>
+            prev.map((a) =>
+              a.id === updated.id
+                ? {
+                    ...a,
+                    score: updated.score,
+                    maxScore: updated.maxScore,
+                    percentage: updated.percentage,
+                    questionResults: updated.questionResults,
+                    teacherFeedback: updated.teacherFeedback,
+                    teacherReviewedAt: updated.teacherReviewedAt,
+                    teacherReviewedBy: updated.teacherReviewedBy,
+                    teacherReviewedByName: updated.teacherReviewedByName,
+                    updatedAt: updated.updatedAt,
+                  }
+                : a
+            )
+          );
+        }}
+        onDeleted={(deletedId) => {
+          setStudentCermatAttempts((prev) => prev.filter((a) => a.id !== deletedId));
         }}
       />
     </div>

@@ -1,7 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { CermatFootnote } from '../../types/cermat';
 import { MathRenderer } from '../common/MathRenderer';
 import { sanitizeSafeUrl, sanitizeSvg } from '../../utils/svgUtils';
+import { CermatLightbox, CermatZoomableMedia } from './CermatZoomableMedia';
 
 export interface CermatContentRendererProps {
   html?: string;
@@ -31,6 +32,7 @@ const RICH_CONTENT_CLASSES = [
   // Blockquotes & lists
   '[&_blockquote]:border-l-4 [&_blockquote]:border-[#2B44B8]/40 [&_blockquote]:bg-[#FAF6EE]/80 [&_blockquote]:pl-4 [&_blockquote]:pr-3 [&_blockquote]:py-2.5 [&_blockquote]:my-3 [&_blockquote]:rounded-r-xl [&_blockquote]:text-[#3B352E]',
   '[&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-2 [&_li]:my-1',
+  '[&_img]:cursor-zoom-in [&_img]:rounded-xl',
 ].join(' ');
 
 export const CermatContentRenderer: React.FC<CermatContentRendererProps> = ({
@@ -44,6 +46,18 @@ export const CermatContentRenderer: React.FC<CermatContentRendererProps> = ({
   className = '',
   inline = false,
 }) => {
+  const [inlineZoomImg, setInlineZoomImg] = useState<{ src: string; alt?: string } | null>(null);
+
+  const handleRichContentClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target && target.tagName === 'IMG') {
+      const imgEl = target as HTMLImageElement;
+      const safeSrc = sanitizeSafeUrl(imgEl.getAttribute('src') || imgEl.src);
+      if (safeSrc) {
+        setInlineZoomImg({ src: safeSrc, alt: imgEl.alt || 'Obrázek k úloze' });
+      }
+    }
+  };
   const sanitizedSvg = useMemo(
     () => (svgMarkup ? sanitizeSvg(svgMarkup) : ''),
     [svgMarkup]
@@ -78,13 +92,13 @@ export const CermatContentRenderer: React.FC<CermatContentRendererProps> = ({
   return (
     <div className={`space-y-3 ${className}`}>
       {hasText && (
-        <div className={RICH_CONTENT_CLASSES}>
+        <div className={RICH_CONTENT_CLASSES} onClick={handleRichContentClick}>
           <MathRenderer content={text} />
         </div>
       )}
 
       {hasHtml && (!hasText || showBothTextAndHtml) && (
-        <div className={RICH_CONTENT_CLASSES}>
+        <div className={RICH_CONTENT_CLASSES} onClick={handleRichContentClick}>
           <MathRenderer content={html} />
         </div>
       )}
@@ -92,22 +106,36 @@ export const CermatContentRenderer: React.FC<CermatContentRendererProps> = ({
       {hasVisual && (
         <figure className="my-3 flex flex-col items-center">
           {sanitizedSvg && (
-            <div className="w-full max-w-full overflow-x-auto rounded-xl border border-[#E8E1D5] bg-white p-3 sm:p-4 shadow-xs">
-              <div
-                className="w-full max-w-[540px] mx-auto [&_svg]:block [&_svg]:w-full [&_svg]:h-auto"
-                dangerouslySetInnerHTML={{ __html: sanitizedSvg }}
-              />
-            </div>
+            <CermatZoomableMedia
+              sanitizedSvg={sanitizedSvg}
+              alt={imageCaption || 'Nákres k úloze'}
+              caption={imageCaption}
+              className="w-full max-w-full"
+            >
+              <div className="w-full max-w-full overflow-x-auto rounded-xl border border-[#E8E1D5] bg-white p-3 sm:p-4 shadow-xs">
+                <div
+                  className="w-full max-w-[540px] mx-auto [&_svg]:block [&_svg]:w-full [&_svg]:h-auto"
+                  dangerouslySetInnerHTML={{ __html: sanitizedSvg }}
+                />
+              </div>
+            </CermatZoomableMedia>
           )}
 
           {safeImageUrl && (
             <div className="w-full flex justify-center">
-              <img
-                src={safeImageUrl}
+              <CermatZoomableMedia
+                imageUrl={safeImageUrl}
                 alt={imageCaption || 'Obrázek k úloze'}
-                loading="lazy"
-                className="max-w-full h-auto max-h-[420px] rounded-xl border border-[#E8E1D5] bg-white p-2 object-contain shadow-xs"
-              />
+                caption={imageCaption}
+                className="inline-block max-w-full"
+              >
+                <img
+                  src={safeImageUrl}
+                  alt={imageCaption || 'Obrázek k úloze'}
+                  loading="lazy"
+                  className="max-w-full h-auto max-h-[420px] rounded-xl border border-[#E8E1D5] bg-white p-2 object-contain shadow-xs block"
+                />
+              </CermatZoomableMedia>
             </div>
           )}
 
@@ -140,6 +168,12 @@ export const CermatContentRenderer: React.FC<CermatContentRendererProps> = ({
           ))}
         </div>
       )}
+      <CermatLightbox
+        open={Boolean(inlineZoomImg)}
+        onClose={() => setInlineZoomImg(null)}
+        imageUrl={inlineZoomImg?.src}
+        alt={inlineZoomImg?.alt}
+      />
     </div>
   );
 };

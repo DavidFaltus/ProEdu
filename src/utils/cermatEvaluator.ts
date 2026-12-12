@@ -982,23 +982,19 @@ function evaluateShortTextInput(
   let missingCount = 0;
 
   if (question.unorderedSet) {
-    const nonEmptyEntries: { fieldId: string; rawValue: string }[] = [];
-    for (const field of question.fields) {
+    const nonEmptyEntries: { fieldIdx: number; fieldId: string; rawValue: string }[] = [];
+    for (let i = 0; i < question.fields.length; i++) {
+      const field = question.fields[i];
       const rawVal = answer?.values?.[field.id] ?? '';
       if (rawVal.trim().length > 0) {
-        nonEmptyEntries.push({ fieldId: field.id, rawValue: rawVal });
+        nonEmptyEntries.push({ fieldIdx: i, fieldId: field.id, rawValue: rawVal });
       }
     }
 
     const matchExpectedToUser = findMaxUnorderedMatches(nonEmptyEntries, question.fields);
-    const matchedUserToExpected = new Map<number, number>();
+    const matchedFieldIdxToExpIdx = new Map<number, number>();
     for (const [expIdx, userIdx] of matchExpectedToUser.entries()) {
-      matchedUserToExpected.set(userIdx, expIdx);
-    }
-
-    const matchedFieldIds = new Map<string, number>();
-    for (const [userIdx, expIdx] of matchedUserToExpected.entries()) {
-      matchedFieldIds.set(nonEmptyEntries[userIdx].fieldId, expIdx);
+      matchedFieldIdxToExpIdx.set(nonEmptyEntries[userIdx].fieldIdx, expIdx);
     }
 
     const unmatchedExpectedIndices: number[] = [];
@@ -1013,10 +1009,11 @@ function evaluateShortTextInput(
     missingCount = question.fields.length - correctCount;
 
     let unmatchedCursor = 0;
-    for (const field of question.fields) {
+    for (let i = 0; i < question.fields.length; i++) {
+      const field = question.fields[i];
       const rawVal = answer?.values?.[field.id] ?? '';
       const trimmedVal = rawVal.trim();
-      const matchedExpIdx = matchedFieldIds.get(field.id);
+      const matchedExpIdx = matchedFieldIdxToExpIdx.get(i);
 
       if (matchedExpIdx !== undefined) {
         subResults[field.id] = {

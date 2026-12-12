@@ -10,15 +10,11 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import {
-  getDownloadURL,
-  ref as storageRef,
-  uploadBytes,
-} from 'firebase/storage';
 import { CERMAT_MATH_FORMULAS } from '../data/cermatFormulas';
 import { CERMAT_TESTS, getCermatTestById } from '../data/cermatTests';
-import { auth, db, storage } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import type {
+  AdminCermatAttemptSummary,
   CermatFormulaSection,
   CermatQuestionEvaluation,
   CermatSelfAssessment,
@@ -37,6 +33,7 @@ export interface CermatTestBestScore {
   attemptsCount: number;
   lastAttemptId: string;
   lastSubmittedAt: string;
+  resultsHidden?: boolean;
 }
 
 export interface CermatTestDraftsByMode {
@@ -225,6 +222,19 @@ function normalizeAttemptRecord(raw: unknown, fallbackId?: string): CermatUserAt
     percentage: clampNumber(obj.percentage, 0, 100, 0),
     ...(obj.questionResults && typeof obj.questionResults === 'object'
       ? { questionResults: obj.questionResults as Record<string, CermatQuestionEvaluation> }
+      : {}),
+    ...(obj.resultsHidden === true ? { resultsHidden: true } : {}),
+    ...(typeof obj.teacherFeedback === 'string' && obj.teacherFeedback.trim().length > 0
+      ? { teacherFeedback: obj.teacherFeedback }
+      : {}),
+    ...(typeof obj.teacherReviewedAt === 'string' && obj.teacherReviewedAt.trim().length > 0
+      ? { teacherReviewedAt: obj.teacherReviewedAt }
+      : {}),
+    ...(typeof obj.teacherReviewedBy === 'string' && obj.teacherReviewedBy.trim().length > 0
+      ? { teacherReviewedBy: obj.teacherReviewedBy }
+      : {}),
+    ...(typeof obj.teacherReviewedByName === 'string' && obj.teacherReviewedByName.trim().length > 0
+      ? { teacherReviewedByName: obj.teacherReviewedByName }
       : {}),
     startedAt,
     updatedAt,
@@ -530,11 +540,65 @@ export async function saveDraftAttempt(
 export async function submitCermatAttempt(
   test: CermatTest,
   attempt: CermatUserAttempt,
-  uid?: string | null
+  uid?: string | null,
+  options?: { shareToken?: string | null }
 ): Promise<CermatUserAttempt> {
+  const effectiveUid = isSignedInUid(uid) ? uid.trim() : resolveUid(attempt.uid);
+
+  // Authoritative server-side grading when signed in and results are hidden (or preferred via backend API)
+  if (isSignedInUid(uid) && test.hideResultsForStudents === true) {
+    const authHeaders = await getOptionalAuthHeaders();
+    if (!authHeaders.Authorization) {
+      throw new Error('Pro odevzdání tohoto testu musíš být přihlášen.');
+    }
+    const shareToken = typeof options?.shareToken === 'string' ? options.shareToken.trim() : '';
+    const res = await fetch(`/api/cermat-tests/${encodeURIComponent(test.id)}/submit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
+      body: JSON.stringify(
+        stripUndefined({
+          attemptId: attempt.id,
+          mode: attempt.mode,
+          answers: attempt.answers || {},
+          flaggedQuestionIds: (Array.isArray(attempt.flaggedQuestionIds)
+            ? attempt.flaggedQuestionIds
+            : []
+          ).slice(0, MAX_FLAGGED_IDS),
+          selfAssessments: attempt.selfAssessments || {},
+          checkedQuestionIds: [],
+          remainingSeconds: clampNumber(attempt.remainingSeconds, 0, MAX_SECONDS_BOUND, 0),
+          elapsedSeconds: clampNumber(attempt.elapsedSeconds, 0, MAX_SECONDS_BOUND, 0),
+          startedAt: attempt.startedAt || new Date().toISOString(),
+          ...(shareToken ? { shareToken } : {}),
+        })
+      ),
+    });
+
+    if (!res.ok) {
+      throw new Error(await parseApiErrorMessage(res, 'Nepodařilo se odevzdat test. Zkus to prosím znovu.'));
+    }
+
+    const data = (await res.json()) as { attempt?: unknown; resultsHidden?: boolean };
+    const normalized = normalizeAttemptRecord(data?.attempt);
+    if (!normalized) {
+      throw new Error('Server nevrátil platné potvrzení odevzdání testu.');
+    }
+
+    // Clear active draft; store only the server-sanitized record locally (never leaks score/answers)
+    writeJsonStorage(getLatestKey(test.id, effectiveUid), normalized);
+    upsertLocalHistory(normalized, effectiveUid);
+    clearDraftAttempt(test.id, effectiveUid, attempt.mode);
+    if (attempt.uid && attempt.uid !== effectiveUid) {
+      clearDraftAttempt(test.id, attempt.uid, attempt.mode);
+    }
+    return normalized;
+  }
+
   const evaluation = evaluateCermatTest(test, attempt.answers || {}, attempt.selfAssessments || {});
   const now = new Date().toISOString();
-  const effectiveUid = isSignedInUid(uid) ? uid.trim() : resolveUid(attempt.uid);
 
   const submitted: CermatUserAttempt = {
     ...attempt,
@@ -677,6 +741,32 @@ export async function loadLatestSubmittedAttempt(
   }
 
   const signedInUid = uid.trim();
+  // Prefer authoritative backend endpoint (respects live hideResultsForStudents & includes teacher grading)
+  try {
+    const authHeaders = await getOptionalAuthHeaders();
+    if (authHeaders.Authorization) {
+      const qSuffix = attemptId ? `?attemptId=${encodeURIComponent(attemptId)}` : '';
+      const res = await fetch(
+        `/api/cermat-tests/${encodeURIComponent(testId)}/my-attempt${qSuffix}`,
+        { headers: authHeaders }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { attempt?: unknown; resultsHidden?: boolean };
+        if (data?.attempt) {
+          const remote = normalizeAttemptRecord(data.attempt);
+          if (remote && remote.status === 'submitted') {
+            return remote;
+          }
+        }
+        if (data?.resultsHidden === true) {
+          return localMatch && localMatch.resultsHidden ? localMatch : null;
+        }
+      }
+    }
+  } catch {
+    // Fall back gracefully to Firestore/localStorage below
+  }
+
   try {
     if (attemptId) {
       const snap = await getDoc(doc(db, COLLECTION_ATTEMPTS, attemptId));
@@ -749,6 +839,24 @@ export async function loadBestScoresByTest(
   }
 
   if (isSignedInUid(uid)) {
+    // Prefer authoritative backend endpoint (respects live hideResultsForStudents & teacher-adjusted scores)
+    try {
+      const authHeaders = await getOptionalAuthHeaders();
+      if (authHeaders.Authorization) {
+        const res = await fetch('/api/cermat-tests/my-best-scores', { headers: authHeaders });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            bestByTest?: Record<string, CermatTestBestScore>;
+          };
+          if (data?.bestByTest && typeof data.bestByTest === 'object') {
+            return data.bestByTest;
+          }
+        }
+      }
+    } catch {
+      // Fall back gracefully to Firestore/localStorage below
+    }
+
     try {
       const q = query(
         collection(db, COLLECTION_ATTEMPTS),
@@ -1159,8 +1267,8 @@ export const ALLOWED_CERMAT_IMAGE_TYPES = [
   'image/gif',
 ] as const;
 
-export const MAX_CERMAT_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
-const MAX_CERMAT_IMAGE_DIMENSION = 2000;
+export const MAX_CERMAT_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB input file
+const TARGET_CERMAT_IMAGE_BINARY_BYTES = 650 * 1024; // Target <= 650 KB after compression for Firestore doc safety
 
 export function validateCermatImageFile(
   file: Pick<File, 'type' | 'size' | 'name'> | null | undefined
@@ -1187,73 +1295,111 @@ export function validateCermatImageFile(
   return { ok: true };
 }
 
-function extensionForImageMime(mime: string): string {
-  switch (mime.toLowerCase()) {
-    case 'image/png':
-      return 'png';
-    case 'image/webp':
-      return 'webp';
-    case 'image/gif':
-      return 'gif';
-    default:
-      return 'jpg';
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Nepodařilo se přečíst data obrázku.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Chyba při čtení souboru obrázku.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function renderCanvasBlob(
+  img: HTMLImageElement,
+  maxDim: number,
+  outputMime: string,
+  quality?: number
+): Promise<Blob | null> {
+  const origW = img.naturalWidth || img.width;
+  const origH = img.naturalHeight || img.height;
+  const scale = Math.min(1, maxDim / Math.max(origW, origH));
+  const targetW = Math.max(1, Math.round(origW * scale));
+  const targetH = Math.max(1, Math.round(origH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return Promise.resolve(null);
+  if (outputMime === 'image/jpeg') {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetW, targetH);
   }
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), outputMime, quality);
+  });
 }
 
 async function maybeDownscaleCermatImage(file: File): Promise<{ blob: Blob; contentType: string }> {
   const mime = (file.type || 'image/jpeg').toLowerCase();
-  // Zachovej animované GIFy nebo prostředí bez prohlížečového DOM/Canvas beze změny
-  if (mime === 'image/gif' || typeof document === 'undefined' || typeof Image === 'undefined') {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return { blob: file, contentType: mime };
+  }
+  // Keep small GIFs untouched to preserve animation
+  if (mime === 'image/gif' && file.size <= TARGET_CERMAT_IMAGE_BINARY_BYTES) {
     return { blob: file, contentType: mime };
   }
 
   return new Promise((resolve) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
+    img.onload = async () => {
       try {
         const origW = img.naturalWidth || img.width;
         const origH = img.naturalHeight || img.height;
         if (
-          !origW ||
-          !origH ||
-          (origW <= MAX_CERMAT_IMAGE_DIMENSION && origH <= MAX_CERMAT_IMAGE_DIMENSION)
+          file.size <= TARGET_CERMAT_IMAGE_BINARY_BYTES &&
+          origW <= 1800 &&
+          origH <= 1800
         ) {
           URL.revokeObjectURL(objectUrl);
           resolve({ blob: file, contentType: mime });
           return;
         }
 
-        const scale = MAX_CERMAT_IMAGE_DIMENSION / Math.max(origW, origH);
-        const targetW = Math.max(1, Math.round(origW * scale));
-        const targetH = Math.max(1, Math.round(origH * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          URL.revokeObjectURL(objectUrl);
-          resolve({ blob: file, contentType: mime });
-          return;
-        }
-        if (mime === 'image/jpeg') {
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, targetW, targetH);
-        }
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        const outputMime = mime === 'image/png' ? 'image/png' : mime === 'image/webp' ? 'image/webp' : 'image/jpeg';
-        canvas.toBlob(
-          (resized) => {
+        // Try progressive compression passes so even large 8 MB photos fit cleanly under 650 KB
+        const attempts: Array<{ maxDim: number; mime: string; quality?: number }> =
+          mime === 'image/png'
+            ? [
+                { maxDim: 1600, mime: 'image/webp', quality: 0.88 },
+                { maxDim: 1400, mime: 'image/webp', quality: 0.8 },
+                { maxDim: 1200, mime: 'image/jpeg', quality: 0.82 },
+                { maxDim: 960, mime: 'image/jpeg', quality: 0.75 },
+              ]
+            : [
+                { maxDim: 1600, mime: 'image/jpeg', quality: 0.85 },
+                { maxDim: 1400, mime: 'image/jpeg', quality: 0.78 },
+                { maxDim: 1100, mime: 'image/jpeg', quality: 0.72 },
+                { maxDim: 850, mime: 'image/jpeg', quality: 0.68 },
+              ];
+
+        let smallest: { blob: Blob; contentType: string } | null = null;
+        for (const step of attempts) {
+          const rendered = await renderCanvasBlob(img, step.maxDim, step.mime, step.quality);
+          if (!rendered || rendered.size <= 0) continue;
+          const actualMime = rendered.type || step.mime;
+          if (!smallest || rendered.size < smallest.blob.size) {
+            smallest = { blob: rendered, contentType: actualMime };
+          }
+          if (rendered.size <= TARGET_CERMAT_IMAGE_BINARY_BYTES) {
             URL.revokeObjectURL(objectUrl);
-            if (resized && resized.size > 0 && resized.size < file.size) {
-              resolve({ blob: resized, contentType: outputMime });
-            } else {
-              resolve({ blob: file, contentType: mime });
-            }
-          },
-          outputMime,
-          outputMime === 'image/png' ? undefined : 0.88
-        );
+            resolve({ blob: rendered, contentType: actualMime });
+            return;
+          }
+        }
+
+        URL.revokeObjectURL(objectUrl);
+        if (smallest && smallest.blob.size < file.size) {
+          resolve(smallest);
+        } else {
+          resolve({ blob: file, contentType: mime });
+        }
       } catch {
         URL.revokeObjectURL(objectUrl);
         resolve({ blob: file, contentType: mime });
@@ -1268,8 +1414,8 @@ async function maybeDownscaleCermatImage(file: File): Promise<{ blob: Blob; cont
 }
 
 /**
- * Nahraje fotku/obrázek k úloze nebo podkladu CERMAT testu do Firebase Storage
- * pod učitelským jmenným prostorem `questions/{teacherUid}/cermat/...` s povinným ownerId metadata.
+ * Nahraje fotku/obrázek k úloze nebo podkladu CERMAT testu přes učitelský backend endpoint
+ * `/api/admin/cermat-images` do Firestore kolekce `cermatTestImages` a vrátí `/api/cermat-images/{id}`.
  */
 export async function uploadCermatTestImage(
   file: File,
@@ -1280,28 +1426,35 @@ export async function uploadCermatTestImage(
     throw new Error(validation.error || 'Neplatný soubor obrázku.');
   }
 
-  const uid = auth.currentUser?.uid;
-  if (!uid) {
-    throw new Error('Pro nahrání fotky musíte být přihlášeni jako učitel.');
+  const authHeaders = await getRequiredAuthHeaders();
+  const { blob, contentType } = await maybeDownscaleCermatImage(file);
+  const dataUrl = await blobToDataUrl(blob);
+
+  const res = await fetch('/api/admin/cermat-images', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(
+      stripUndefined({
+        dataUrl,
+        contentType,
+        scope: options?.scope === 'context' ? 'context' : 'question',
+        itemId: options?.itemId || 'img',
+      })
+    ),
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseApiErrorMessage(res, 'Fotku se nepodařilo nahrát na server.'));
   }
 
-  const { blob, contentType } = await maybeDownscaleCermatImage(file);
-  const scope = options?.scope === 'context' ? 'ctx' : 'q';
-  const safeItem = String(options?.itemId || 'img')
-    .replace(/[^a-zA-Z0-9_-]/g, '')
-    .slice(0, 32) || 'img';
-  const randomSuffix = Math.random().toString(36).slice(2, 8);
-  const ext = extensionForImageMime(contentType);
-  const objectPath = `questions/${uid}/cermat/${scope}_${safeItem}_${Date.now()}_${randomSuffix}.${ext}`;
-
-  const fileRef = storageRef(storage, objectPath);
-  await uploadBytes(fileRef, blob, {
-    contentType,
-    customMetadata: {
-      ownerId: uid,
-    },
-  });
-  return getDownloadURL(fileRef);
+  const data = (await res.json()) as { url?: string };
+  if (!data?.url || typeof data.url !== 'string') {
+    throw new Error('Server nevrátil adresu nahraného obrázku.');
+  }
+  return data.url;
 }
 
 export async function adminSaveCermatFormulas(
@@ -1321,4 +1474,100 @@ export async function adminSaveCermatFormulas(
   }
   const data = (await res.json()) as { sections?: unknown };
   return Array.isArray(data?.sections) ? (data.sections as CermatFormulaSection[]) : sections;
+}
+
+// ---------------------------------------------------------------------------
+// Teacher Admin: Student CERMAT Test Attempts & Grading API
+// ---------------------------------------------------------------------------
+
+export interface AdminCermatTestSummaryOption {
+  id: string;
+  title: string;
+  subject: 'cj' | 'ma';
+  year: number;
+  termLabel: string;
+  maxPoints: number;
+  hideResultsForStudents: boolean;
+}
+
+export async function adminFetchCermatAttempts(filters?: {
+  testId?: string;
+  uid?: string;
+  status?: 'submitted' | 'in_progress' | 'all';
+}): Promise<{
+  attempts: AdminCermatAttemptSummary[];
+  tests: AdminCermatTestSummaryOption[];
+}> {
+  const headers = await getRequiredAuthHeaders();
+  const params = new URLSearchParams();
+  if (filters?.testId) params.set('testId', filters.testId);
+  if (filters?.uid) params.set('uid', filters.uid);
+  if (filters?.status) params.set('status', filters.status);
+  const qs = params.toString();
+  const res = await fetch(`/api/admin/cermat-attempts${qs ? `?${qs}` : ''}`, { headers });
+  if (!res.ok) {
+    throw new Error(await parseApiErrorMessage(res, 'Nepodařilo se načíst výsledky studentů.'));
+  }
+  const data = (await res.json()) as {
+    attempts?: AdminCermatAttemptSummary[];
+    tests?: AdminCermatTestSummaryOption[];
+  };
+  return {
+    attempts: Array.isArray(data?.attempts) ? data.attempts : [],
+    tests: Array.isArray(data?.tests) ? data.tests : [],
+  };
+}
+
+export async function adminFetchCermatAttemptDetail(attemptId: string): Promise<{
+  attempt: CermatUserAttempt;
+  student: { uid: string; name: string; email: string; role: string };
+  test: CermatTest | null;
+}> {
+  const headers = await getRequiredAuthHeaders();
+  const res = await fetch(`/api/admin/cermat-attempts/${encodeURIComponent(attemptId)}`, {
+    headers,
+  });
+  if (!res.ok) {
+    throw new Error(await parseApiErrorMessage(res, 'Nepodařilo se načíst detail pokusu.'));
+  }
+  const data = (await res.json()) as {
+    attempt: CermatUserAttempt;
+    student: { uid: string; name: string; email: string; role: string };
+    test: CermatTest | null;
+  };
+  return data;
+}
+
+export async function adminUpdateCermatAttemptGrade(
+  attemptId: string,
+  payload: {
+    questionOverrides?: Record<string, { earnedPoints?: number; teacherNote?: string }>;
+    teacherFeedback?: string;
+  }
+): Promise<CermatUserAttempt> {
+  const authHeaders = await getRequiredAuthHeaders();
+  const res = await fetch(`/api/admin/cermat-attempts/${encodeURIComponent(attemptId)}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(stripUndefined(payload)),
+  });
+  if (!res.ok) {
+    throw new Error(await parseApiErrorMessage(res, 'Nepodařilo se uložit hodnocení učitele.'));
+  }
+  const data = (await res.json()) as { attempt: CermatUserAttempt };
+  return data.attempt;
+}
+
+export async function adminDeleteCermatAttempt(attemptId: string): Promise<void> {
+  const authHeaders = await getRequiredAuthHeaders();
+  const res = await fetch(`/api/admin/cermat-attempts/${encodeURIComponent(attemptId)}`, {
+    method: 'DELETE',
+    headers: authHeaders,
+  });
+  if (!res.ok) {
+    throw new Error(await parseApiErrorMessage(res, 'Nepodařilo se smazat odevzdaný pokus.'));
+  }
 }
